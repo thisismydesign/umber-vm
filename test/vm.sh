@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Creates a VM as the README says, tries what it promises and removes it. Usage: test/vm.sh [release]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+RELEASE=${1:-test/release}
+VM=ferrumbase-test
+WORK=$(mktemp -d)
+finish() {
+  STATUS=$?
+  [ $STATUS = 0 ] || in_vm journalctl _SYSTEMD_UNIT=ferrumbase.service + SYSLOG_IDENTIFIER=postgres + UNIT=ferrumbase.service -n 40 --no-pager || true
+  sudo incus delete -f "$VM" </dev/null || true
+  rm -rf "$WORK" ~/.ssh/"$VM"-ci ~/.ssh/"$VM"-ci.pub
+  exit $STATUS
+}
+trap finish EXIT
+
+in_vm() { sudo incus exec "$VM" -- "$@" </dev/null; }
+sql() { in_vm runuser -u postgres -- psql -XAtc "$1"; }
+answers() {
+  for _ in {1..60}; do
+    in_vm curl -fs -m 2 -o /dev/null http://127.0.0.1:8000/healthz && return
+    sleep 1
+  done
+  fail "nothing answers"
+}
+current() { in_vm readlink /opt/ferrumbase/current; }
+check() { echo "== $1"; }
+fail() { echo "FAILED: $1" >&2; exit 1; }
+refused() { if "$@" >"$WORK/output" 2>&1; then cat "$WORK/output"; fail "not refused: $*"; fi; }
+
+check "a VM from nothing"
+host/create-vm.sh "$VM" http://localhost:3000
+
+check "a release"
+host/deploy.sh "$VM" "$RELEASE"
+answers
+SERVING=$(current)
+
+check "a release that does not answer gives way to the last"
+cp -R "$RELEASE" "$WORK/broken"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/broken/server"
+refused host/deploy.sh "$VM" "$WORK/broken"
+answers
+[ "$(current)" = "$SERVING" ] || fail "serving $(current), not $SERVING"
+
+check "a migration that fails switches nothing"
+cp -R "$RELEASE" "$WORK/unmigrated"
+mkdir -p "$WORK/unmigrated/migrations"
+echo "select nonsense;" > "$WORK/unmigrated/migrations/20991231000000_broken.sql"
+refused host/deploy.sh "$VM" "$WORK/unmigrated"
+answers
+[ "$(current)" = "$SERVING" ] || fail "serving $(current), not $SERVING"
+
+check "CI's key deploys and does nothing else"
+IP=$(sudo incus list "$VM" -c 4 -f csv </dev/null | cut -d' ' -f1)
+AS_CI=(ssh -i ~/.ssh/"$VM"-ci -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "root@$IP")
+tar -cf - -C "$RELEASE" . | "${AS_CI[@]}"
+[ "$(current)" != "$SERVING" ] || fail "nothing new is served"
+refused "${AS_CI[@]}" touch /root/reached </dev/null
+in_vm test ! -e /root/reached || fail "the key ran a command"
+answers
+
+check "PostgreSQL is there for the service alone"
+[ -z "$(in_vm ss -Hltn 'sport = :5432')" ] || fail "PostgreSQL listens on the network"
+refused in_vm runuser -u ferrumbase -- psql -U postgres -d postgres -c "select 1"
+refused in_vm runuser -u nobody -- psql -U authenticator -d postgres -c "select 1"
+
+check "a snapshot brings back the data"
+sql "create table public.snapshot as select 'before' as value" >/dev/null
+sudo incus snapshot create "$VM" before-test </dev/null
+sql "update public.snapshot set value = 'after'" >/dev/null
+sudo incus snapshot restore "$VM" before-test </dev/null
+until in_vm true 2>/dev/null; do sleep 1; done
+answers
+[ "$(sql 'select value from public.snapshot')" = before ] || fail "the data is not from before"
+
+echo "all as promised"

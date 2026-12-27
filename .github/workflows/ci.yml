@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck host/*.sh vm/*.sh test/*.sh
+
+  vm:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Make the runner the host the README asks for
+        run: |
+          mkdir -p ~/.ssh
+          sudo ufw allow ssh
+          sudo ufw --force enable
+          if dd --version | grep -q uutils; then
+            sudo apt-get install -y -qq gnu-coreutils
+            sudo ln -s /usr/bin/gnudd /usr/local/bin/dd
+          fi
+          # The runner is on no tailnet; create-vm.sh asks only for its name.
+          printf '#!/bin/sh\necho '\''{"MagicDNSSuffix": "example.ts.net"}'\''\n' | sudo tee /usr/local/bin/tailscale
+          sudo chmod +x /usr/local/bin/tailscale
+      - run: test/vm.sh

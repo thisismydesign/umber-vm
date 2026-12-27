@@ -1,0 +1,49 @@
+[Unit]
+Description=Ferrumbase
+Wants=postgresql.service
+After=postgresql.service
+ConditionPathExists=/opt/ferrumbase/current
+StartLimitIntervalSec=0
+
+[Service]
+User=ferrumbase
+# The socket's peer check stands in for a password; pg_hba.conf.
+Environment=DATABASE_URL=postgres://authenticator@%%2Frun%%2Fpostgresql/postgres
+Environment=FERRUMBASE_LISTEN=127.0.0.1:8000
+Environment=FERRUMBASE_STORAGE_DIR=/var/lib/ferrumbase
+# Only the tunnel in this VM reaches the port, and it sets the header.
+Environment=FERRUMBASE_TRUST_FORWARDED_FOR=true
+# Without it glibc keeps what a burst of images took.
+Environment=MALLOC_TRIM_THRESHOLD_=131072
+EnvironmentFile=/etc/ferrumbase/env
+ExecStart=/opt/ferrumbase/current/server serve
+StateDirectory=ferrumbase
+StateDirectoryMode=0700
+Restart=always
+RestartSec=1
+# Requests under way get FERRUMBASE_SHUTDOWN_GRACE, 30 seconds unless set.
+TimeoutStopSec=45
+LimitNOFILE=65536
+
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

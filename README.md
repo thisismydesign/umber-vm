@@ -1,0 +1,126 @@
+# ferrumbase-vm
+
+Self-hosted [Ferrumbase](https://github.com/thisismydesign/ferrumbase), one VM per project, on a VPS. What [supabase-vm](https://github.com/thisismydesign/supabase-vm) is for Supabase, at a fraction of the footprint. The VM is the boundary: whatever happens on the host (tool installs, Docker restarts, agents) does not reach it.
+
+- **VM** — incus on the host, Debian 13 image, fixed CPU, memory and disk, autostart.
+- **Ferrumbase** — one binary and Debian's PostgreSQL 17 as systemd services. No Docker. PostgreSQL has no network and no passwords: it takes the service and the superuser over its socket, by system user.
+- **Access** — a proxy inside the VM forwards to the API on localhost. No port is opened on the host. Two options:
+
+| Access     | Tailscale (no domain needed)                                | Own domain                                     |
+| ---------- | ----------------------------------------------------------- | ---------------------------------------------- |
+| Public API | Funnel at `https://<vm>.<tailnet>.ts.net`                   | Cloudflare Tunnel at `https://<host>.<domain>` |
+| Deploy     | Tailscale GitHub Action joins CI to the tailnet; SSH 22     | SSH as a TCP service behind Access             |
+| Shell      | `sudo incus exec <vm> -- bash` on the host                  | The same                                       |
+| Depends on | Tailscale relays and account; disable key expiry per device | Cloudflare and the domain                      |
+
+Tailscale is what the scripts set up today. Swap to the domain once it exists: install cloudflared in the VM, route the hostname to `localhost:8000`, set `FERRUMBASE_PUBLIC_URL` in `/etc/ferrumbase/env` and restart `ferrumbase`.
+
+## Host, once
+
+```sh
+git clone https://github.com/thisismydesign/ferrumbase-vm ~/workspace/thisismydesign/ferrumbase-vm
+```
+
+`host/create-vm.sh` installs incus and the firewall rules on first use, the same as supabase-vm's; both kinds of VM run side by side.
+
+Incus MUST find GNU `dd` first, or snapshots fail with `dd: IO error: Invalid input`. Ubuntu 25.10 and later default to uutils' `dd`, which cannot copy a VM's disk (seen with 0.10.0 on 26.04). When `dd --version` says `uutils`:
+
+```sh
+sudo apt-get install gnu-coreutils
+sudo ln -s /usr/bin/gnudd /usr/local/bin/dd   # no restart needed
+```
+
+The host MUST have no public ports, and its ufw MUST drop new connections from the public interface in `DOCKER-USER`. `/etc/ufw/after.rules` MUST declare `DOCKER-USER` once; `create-vm.sh` declares it only when no earlier block does. Check with `sudo iptables -L DOCKER-USER -n`.
+
+## Per project
+
+```sh
+host/create-vm.sh ferrumbase-<project> https://<frontend-url>   # about a minute
+# approve the printed Tailscale login URL, then:
+host/deploy.sh ferrumbase-<project> release/                    # what runs in it, see below
+sudo incus exec ferrumbase-<project> -- /opt/ferrumbase-vm/expose.sh
+```
+
+The first deploy makes the keys. They live in `/etc/ferrumbase/env` inside the VM, with any other [variable](https://github.com/thisismydesign/ferrumbase/blob/main/docs/deploy.md#variables) worth setting; restart `ferrumbase` after a change. Keep a copy, which is gitignored:
+
+```sh
+sudo incus file pull ferrumbase-<project>/etc/ferrumbase/env - > .env.ferrumbase-<project>
+```
+
+## Deploying a project to it
+
+A release is a directory:
+
+| | |
+| --- | --- |
+| `ferrumbase` | The binary: prepares the database, and serves unless there is a `server` |
+| `server` | Optional. The application's own binary, built on the library, when it has functions |
+| `migrations/` | Optional. The application's, usually `supabase/migrations` |
+
+```sh
+gh run download -R thisismydesign/ferrumbase -n ferrumbase-x86_64-linux -D release
+cp -r supabase/migrations release/
+```
+
+Binaries MUST be built against glibc 2.41 or older; any GitHub Ubuntu runner up to 24.04 does.
+
+A deploy applies the new migrations, switches to the release and checks that it answers. If a migration fails, nothing is switched; if the server does not answer, the previous release is put back. Migrations that ran stay.
+
+From GitHub Actions, after joining the tailnet with `tailscale/github-action` (OAuth client tagged `tag:ci`):
+
+```sh
+tar -cf - -C release . | ssh -i <key> -o StrictHostKeyChecking=accept-new root@<vm>.<tailnet>.ts.net
+```
+
+`create-vm.sh` generates the SSH key on the host as `~/.ssh/<vm>-ci`; its private half is a repo secret. It can deploy and nothing else: no shell, no tunnel. The tailnet policy MUST let `tag:ci` reach the VM on 22; Tailscale SSH is off in the VM, so OpenSSH and `authorized_keys` decide, not the SSH policy.
+
+The frontend gets `https://<vm>.<tailnet>.ts.net` as its URL and `FERRUMBASE_PUBLISHABLE_KEYS` as its key.
+
+## Coming from supabase-vm
+
+- One command replaces `supabase db push`, copying functions and restarting them. PostgreSQL is not on the tailnet, so there is no `SUPABASE_DB_URL`, and `tag:ci` needs no 5432.
+- Edge Functions become handlers in the project's `server`. Ferrumbase can also run them on Deno, which this VM does not have. Stash's are [written](https://github.com/thisismydesign/ferrumbase/tree/main/examples/stash). Vantage's still have to be.
+- Ferrumbase's own dashboard replaces Studio: `FERRUMBASE_STUDIO=true` in `/etc/ferrumbase/env` serves it at `/studio/`, on the public address too, behind a secret key.
+- Clients cannot watch tables (`postgres_changes`); that needs `wal_level = logical`. Broadcast and presence work.
+- Moving users, rows and files is [Ferrumbase's to describe](https://github.com/thisismydesign/ferrumbase/blob/main/docs/deploy.md#moving-from-supabase). Put Supabase's JWT secret and API keys in `/etc/ferrumbase/env` before the first deploy, and no new ones are made.
+
+## Footprint
+
+Defaults: 2 vCPU, 512 MiB, 10 GiB, settable per VM on `create-vm.sh`. Stash's backend on both, 2026-12-25; the Supabase VM has 4 vCPU, 3 GiB and has been in use for weeks, the Ferrumbase one was new and not logged in to Tailscale:
+
+| Idle                        | supabase-vm | ferrumbase-vm |
+| --------------------------- | ----------- | ------------- |
+| CPU, of one core            | 21%         | 1%            |
+| Memory used in the VM       | 2.2 GiB     | 0.17 GiB      |
+| Memory the host gives up    | 2.7 GiB     | 0.43–0.54 GiB |
+| Disk on the host            | 13 GiB      | 1.0 GiB       |
+
+Under load, 16 to 64 connections reading, writing, signing in and fetching images, 190 MiB of the 512 stayed available. On those 2 vCPU it answered 5,100 one-row reads, 1,800 inserts or 44 sign-ins a second.
+
+- 512 MiB is the least `create-vm.sh` works with; installing packages needs it. A VM that exists passes Ferrumbase's compatibility suite with 384 MiB, but the next upgrade may not fit.
+- Memory is a hard cap: the guest drops cache, then kills a process, and the host is never affected. What the guest frees goes back to the host. Change it with `sudo incus config set <vm> limits.memory=1GiB`.
+- The disk is sparse, so the limit is a cap, not a cost. It can grow later and not shrink. Pictures and other files count towards it; blocks they free return to the host weekly.
+
+## Operate
+
+Nothing upgrades itself.
+
+| Task      | Command                                                                                             |
+| --------- | --------------------------------------------------------------------------------------------------- |
+| Shell     | `sudo incus exec <vm> -- bash` on the host                                                          |
+| Database  | `sudo incus exec <vm> -- runuser -u postgres psql`                                                  |
+| Logs      | `sudo incus exec <vm> -- journalctl -fu ferrumbase`; `-t postgres` for the database                 |
+| Snapshot  | `sudo incus snapshot create <vm> before-<change>`; holds the database, files and keys               |
+| Roll back | `sudo incus snapshot restore <vm> before-<change>`, or deploy the older release to keep the data    |
+| Clean up  | `sudo incus snapshot delete <vm> before-<change>`                                                   |
+| Upgrade   | Ferrumbase: deploy. The rest: `sudo incus exec <vm> -- bash -c 'apt-get update && apt-get -y upgrade'` |
+
+A snapshot pauses the VM for a few seconds and takes as much disk as the VM uses. It lives on the same disk as the VM, so it is not a backup. An export is a file that can leave the host; the VM is down for about 35 seconds. It has the keys in it, so only root may read it:
+
+```sh
+sudo incus stop <vm>
+sudo sh -c 'umask 077; incus export <vm> /var/backups/<vm>.tar.gz --instance-only'
+sudo incus start <vm>
+```
+
+`sudo incus import /var/backups/<vm>.tar.gz` brings it back, once no VM has that name.
