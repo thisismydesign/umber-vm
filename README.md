@@ -97,7 +97,7 @@ Defaults: 2 vCPU, 512 MiB, 10 GiB, settable per VM on `create-vm.sh`. Stash's ba
 
 Under load, 16 to 64 connections reading, writing, signing in and fetching images, 190 MiB of the 512 stayed available. On those 2 vCPU it answered 5,100 one-row reads, 1,800 inserts or 44 sign-ins a second.
 
-- 512 MiB is the least `create-vm.sh` works with; installing packages needs it. A VM that exists passes Ferrumbase's compatibility suite with 384 MiB, but the next upgrade may not fit.
+- 512 MiB is the least: with 384, installing packages and Ferrumbase's compatibility suite run out of memory. A project whose images are transformed SHOULD have more; Ferrumbase [asks for](https://github.com/thisismydesign/ferrumbase/blob/main/docs/deploy.md#what-it-needs) 1 GiB beside PostgreSQL.
 - Memory is a hard cap: the guest drops cache, then kills a process, and the host is never affected. What the guest frees goes back to the host. Change it with `sudo incus config set <vm> limits.memory=1GiB`.
 - The disk is sparse, so the limit is a cap, not a cost. It can grow later and not shrink. Pictures and other files count towards it; blocks they free return to the host weekly.
 
