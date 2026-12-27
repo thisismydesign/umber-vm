@@ -4,17 +4,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 RELEASE=${1:-test/release}
 VM=ferrumbase-test
+NEIGHBOUR=ferrumbase-test-neighbour
 WORK=$(mktemp -d)
 finish() {
   STATUS=$?
   [ $STATUS = 0 ] || in_vm journalctl _SYSTEMD_UNIT=ferrumbase.service + SYSLOG_IDENTIFIER=postgres + UNIT=ferrumbase.service -n 40 --no-pager || true
   sudo incus delete -f "$VM" </dev/null || true
+  sudo incus delete -f "$NEIGHBOUR" </dev/null 2>/dev/null || true
   rm -rf "$WORK" ~/.ssh/"$VM"-ci ~/.ssh/"$VM"-ci.pub
   exit $STATUS
 }
 trap finish EXIT
 
 in_vm() { sudo incus exec "$VM" -- "$@" </dev/null; }
+in_neighbour() { sudo incus exec "$NEIGHBOUR" -- "$@" </dev/null; }
+addresses() { sudo incus query "/1.0/instances/$1/state" </dev/null | jq -r '.network[].addresses[] | select(.scope == "global").address'; }
 sql() { in_vm runuser -u postgres -- psql -XAtc "$1"; }
 answers() {
   for _ in {1..60}; do
@@ -52,13 +56,31 @@ answers
 [ "$(current)" = "$SERVING" ] || fail "serving $(current), not $SERVING"
 
 check "CI's key deploys and does nothing else"
-IP=$(sudo incus list "$VM" -c 4 -f csv </dev/null | cut -d' ' -f1)
+IP=$(addresses "$VM" | grep -F .)
 AS_CI=(ssh -i ~/.ssh/"$VM"-ci -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "root@$IP")
 tar -cf - -C "$RELEASE" . | "${AS_CI[@]}"
 [ "$(current)" != "$SERVING" ] || fail "nothing new is served"
 refused "${AS_CI[@]}" touch /root/reached </dev/null
 in_vm test ! -e /root/reached || fail "the key ran a command"
 answers
+
+check "the VM reaches the internet and nothing nearer; only the host reaches the VM"
+sudo incus launch images:debian/13 "$NEIGHBOUR" --vm -c limits.memory=512MiB </dev/null
+for _ in {1..60}; do
+  NEAR=$(addresses "$NEIGHBOUR")
+  [[ $NEAR == *.* && $NEAR == *:* ]] && in_neighbour true 2>/dev/null && break
+  sleep 1
+done
+in_neighbour systemd-run -q systemd-socket-activate --accept -l 22 cat
+in_vm timeout 5 bash -c "</dev/tcp/deb.debian.org/443"
+for ADDRESS in $(hostname -I) $NEAR; do
+  timeout 5 bash -c "</dev/tcp/$ADDRESS/22" || fail "nothing to reach at $ADDRESS"
+  refused in_vm timeout 5 bash -c "</dev/tcp/$ADDRESS/22"
+done
+for ADDRESS in $(addresses "$VM"); do
+  timeout 5 bash -c "</dev/tcp/$ADDRESS/22" || fail "the host does not reach $ADDRESS"
+  refused in_neighbour timeout 5 bash -c "</dev/tcp/$ADDRESS/22"
+done
 
 check "PostgreSQL is there for the service alone"
 [ -z "$(in_vm ss -Hltn 'sport = :5432')" ] || fail "PostgreSQL listens on the network"

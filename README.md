@@ -1,6 +1,6 @@
 # ferrumbase-vm
 
-Self-hosted [Ferrumbase](https://github.com/thisismydesign/ferrumbase), one VM per project, on a VPS. What [supabase-vm](https://github.com/thisismydesign/supabase-vm) is for Supabase, at a fraction of the footprint. The VM is the boundary: whatever happens on the host (tool installs, Docker restarts, agents) does not reach it.
+Self-hosted [Ferrumbase](https://github.com/thisismydesign/ferrumbase), one VM per project, on a VPS. What [supabase-vm](https://github.com/thisismydesign/supabase-vm) is for Supabase, at a fraction of the footprint. The VM is the boundary, both ways: who breaks into one has that project and not the host or the next VM, and accidents on the host (tool installs, Docker restarts) do not reach it. It does not hold against the host's root, `docker` or `incus-admin` users: they own every VM.
 
 - **VM** — incus on the host, Debian 13 image, fixed CPU, memory and disk, autostart.
 - **Ferrumbase** — one binary and Debian's PostgreSQL 17 as systemd services. No Docker. PostgreSQL has no network and no passwords: it takes the service and the superuser over its socket, by system user.
@@ -12,6 +12,8 @@ Self-hosted [Ferrumbase](https://github.com/thisismydesign/ferrumbase), one VM p
 | Deploy     | Tailscale GitHub Action joins CI to the tailnet; SSH 22     | SSH as a TCP service behind Access             |
 | Shell      | `sudo incus exec <vm> -- bash` on the host                  | The same                                       |
 | Depends on | Tailscale relays and account; disable key expiry per device | Cloudflare and the domain                      |
+
+- **Network** — the VM reaches the internet and the host's DNS, not the host, its containers, its tailnet or other VMs; only the host connects in. `create-vm.sh` keeps this in the Incus ACL `ferrumbase`, and each run updates it for every VM that has it. The VM is also a device on the tailnet, where [the tailnet policy](#tailnet-policy) decides instead.
 
 Tailscale is what the scripts set up today. Swap to the domain once it exists: install cloudflared in the VM, route the hostname to `localhost:8000`, set `FERRUMBASE_PUBLIC_URL` in `/etc/ferrumbase/env` and restart `ferrumbase`.
 
@@ -32,11 +34,28 @@ sudo ln -s /usr/bin/gnudd /usr/local/bin/dd   # no restart needed
 
 The host MUST have no public ports, and its ufw MUST drop new connections from the public interface in `DOCKER-USER`. `/etc/ufw/after.rules` MUST declare `DOCKER-USER` once; `create-vm.sh` declares it only when no earlier block does. Check with `sudo iptables -L DOCKER-USER -n`.
 
+### Tailnet policy
+
+A tailnet's first policy lets every device reach every other on every port, so a VM that is broken into reaches the host's SSH that way. The policy MUST NOT let a VM open connections. In the [admin console](https://login.tailscale.com/admin/acls), for a tailnet with nothing else in it:
+
+```json
+{
+  "tagOwners": { "tag:ci": ["autogroup:admin"], "tag:vm": ["autogroup:admin"] },
+  "grants": [
+    { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+    { "src": ["tag:ci"], "dst": ["tag:vm"], "ip": ["tcp:22"] }
+  ],
+  "nodeAttrs": [{ "target": ["tag:vm"], "attr": ["funnel"] }]
+}
+```
+
+Each VM MUST have the tag, or it counts as its owner's own device: Machines → the VM → Edit tags → `tag:vm`. From a tagged VM, `timeout 5 bash -c '</dev/tcp/<host's tailnet IP>/22'` MUST fail.
+
 ## Per project
 
 ```sh
 host/create-vm.sh ferrumbase-<project> https://<frontend-url>   # about a minute
-# approve the printed Tailscale login URL, then:
+# approve the printed Tailscale login URL, tag the VM `tag:vm`, then:
 host/deploy.sh ferrumbase-<project> release/                    # what runs in it, see below
 sudo incus exec ferrumbase-<project> -- /opt/ferrumbase-vm/expose.sh
 ```
@@ -72,7 +91,7 @@ From GitHub Actions, after joining the tailnet with `tailscale/github-action` (O
 tar -cf - -C release . | ssh -i <key> -o StrictHostKeyChecking=accept-new root@<vm>.<tailnet>.ts.net
 ```
 
-`create-vm.sh` generates the SSH key on the host as `~/.ssh/<vm>-ci`; its private half is a repo secret. It can deploy and nothing else: no shell, no tunnel. The tailnet policy MUST let `tag:ci` reach the VM on 22; Tailscale SSH is off in the VM, so OpenSSH and `authorized_keys` decide, not the SSH policy.
+`create-vm.sh` generates the SSH key on the host as `~/.ssh/<vm>-ci`; its private half is a repo secret. It can deploy and nothing else: no shell, no tunnel. Tailscale SSH is off in the VM, so OpenSSH and `authorized_keys` decide, not the SSH policy.
 
 The frontend gets `https://<vm>.<tailnet>.ts.net` as its URL and `FERRUMBASE_PUBLISHABLE_KEYS` as its key.
 
