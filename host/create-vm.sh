@@ -34,13 +34,32 @@ INCUS="sudo incus"
 PUBLIC_URL="https://$NAME.$(tailscale status --json | jq -r .MagicDNSSuffix)"
 await_agent() { until $INCUS exec "$NAME" -- true 2>/dev/null; do sleep 1; done; }
 
+# On the VM's own network card, so it holds before ufw, Docker's rules and Tailscale's, and for VMs on the same bridge.
+# The host's addresses are listed because its public one is in no private range.
+addresses() { ip -j address show "$@" | jq -r '[.[].addr_info[] | select(.scope == "global").local] | join(",")'; }
+$INCUS network acl show ferrumbase </dev/null >/dev/null 2>&1 || $INCUS network acl create ferrumbase </dev/null
+$INCUS network acl edit ferrumbase <<ACL
+description: The internet and nothing nearer; only the host connects in
+egress:
+- action: reject
+  state: enabled
+  destination: $(addresses),10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10
+- action: allow
+  state: enabled
+ingress:
+- action: allow
+  state: enabled
+  source: $(addresses dev incusbr0)
+config: {}
+ACL
+
 # QEMU sets 64 MiB aside for firmware that needs 16, and keeps what the guest has freed unless told otherwise.
 QEMU="-global mch.extended-tseg-mbytes=16 -global virtio-balloon-pci.free-page-reporting=on"
 
 # incus takes instance settings from stdin when it is not a terminal.
 $INCUS launch images:debian/13 "$NAME" --vm \
   -c limits.cpu="$CPU" -c limits.memory="$MEM" -c boot.autostart=true -c raw.qemu="$QEMU" \
-  -d root,size="$DISK" </dev/null
+  -d root,size="$DISK" -d eth0,security.acls=ferrumbase </dev/null
 echo "waiting for the VM agent"
 await_agent
 $INCUS file push -q -r "$HERE/vm" "$NAME/opt/"

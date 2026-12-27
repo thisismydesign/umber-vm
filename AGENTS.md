@@ -21,7 +21,7 @@ release/                 what to deploy; gitignored
 ## Rules
 
 - MUST NOT read `.env*`, a VM's `/etc/ferrumbase/env` or its backups; they hold production secrets. `ferrumbase-test`'s are its own.
-- MUST NOT create, delete, resize or expose a VM without instruction; each touches production. A disposable one to test a change is fine: name it `ferrumbase-test`, leave its Tailscale login unapproved, delete it and `~/.ssh/ferrumbase-test-ci*` after.
+- MUST NOT create, delete, resize or expose a VM without instruction; each touches production. A disposable one to test a change is fine: name it `ferrumbase-test`, leave its Tailscale login unapproved, delete it, `ferrumbase-test-neighbour` and `~/.ssh/ferrumbase-test-ci*` after.
 - Changes to what runs inside a VM MUST go through `vm/` so the next VM gets them; nothing is configured by hand in a VM only.
 - A small footprint is the point: a new process, package or default MUST earn its memory and disk. Measure before and after, and keep the README's figures true.
 - What Ferrumbase itself should do belongs in Ferrumbase.
