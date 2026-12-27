@@ -7,6 +7,7 @@ CPU=${3:-2}; MEM=${4:-512MiB}; DISK=${5:-10GiB}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 
 if ! command -v incus >/dev/null; then
+  sudo apt-get -qq update
   sudo apt-get install -y -qq incus
   sudo incus admin init --auto
   sudo usermod -aG incus-admin "$USER"
