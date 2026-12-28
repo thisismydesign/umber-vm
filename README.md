@@ -1,49 +1,17 @@
 # umber-vm
 
-Self-hosted [Umber](https://github.com/thisismydesign/umber), a small Supabase-compatible backend, one VM per project, on a VPS. What [supabase-vm](https://github.com/thisismydesign/supabase-vm) is for Supabase, at a fraction of the footprint. The VM is the boundary, both ways: who breaks into one has that project and not the host or the next VM, and accidents on the host (tool installs, Docker restarts) do not reach it. It does not hold against the host's root, `docker` or `incus-admin` users: they own every VM.
+Run [Umber](https://github.com/thisismydesign/umber), a small Supabase-compatible backend, on your own Linux machine. Each project gets its own virtual machine.
 
-- **VM** — incus on the host, Debian 13 image, fixed CPU, memory and disk, autostart.
-- **Umber** — one binary and Debian's PostgreSQL 17 as systemd services. No Docker. PostgreSQL has no network and no passwords: it takes the service and the superuser over its socket, by system user.
-- **Access** — a proxy inside the VM forwards to the API on localhost. No port is opened on the host. Two options:
+- **Isolated:** projects can't reach each other or the host.
+- **Small:** an idle VM takes about half a gigabyte of memory and 1 GB of disk.
+- **Simple:** one command creates a VM, another deploys to it. Inside are Umber and PostgreSQL.
+- **No open ports:** the API is published through Tailscale or Cloudflare.
 
-| Access     | Tailscale (no domain needed)                                | Own domain                                     |
-| ---------- | ----------------------------------------------------------- | ---------------------------------------------- |
-| Public API | Funnel at `https://<vm>.<tailnet>.ts.net`                   | Cloudflare Tunnel at `https://<host>.<domain>` |
-| Deploy     | Tailscale GitHub Action joins CI to the tailnet; SSH 22     | SSH as a TCP service behind Access             |
-| Shell      | `sudo incus exec <vm> -- bash` on the host                  | The same                                       |
-| Depends on | Tailscale relays and account                                | Cloudflare and the domain                      |
+## 1. Set up Tailscale or Cloudflare
 
-- **Network** — the VM reaches the internet and the host's DNS, not the host, its containers, its tailnet or other VMs; only the host connects in. `create-vm.sh` keeps this in the Incus ACL `umber`, and each run updates it for every VM that has it. Nor can the VM take another's IPv4 address; IPv6 ones it can. The VM is also a device on the tailnet, where [the tailnet policy](#tailnet-policy) decides instead.
+Either one can publish your API. You only do this once.
 
-Tailscale is what the scripts set up today. Swap to the domain once it exists: install cloudflared in the VM, route the hostname to `localhost:8000`, set `UMBER_PUBLIC_URL` in `/etc/umber/env` and restart `umber`.
-
-## Host, once
-
-The host is x86-64, tried on Ubuntu 26.04. It MUST have:
-
-- An `incus` package of 6.0.4 or newer, as Debian 13 has. Ubuntu 24.04's cannot keep a VM off the host's network.
-- KVM. Many VPSes do not offer it; `ls /dev/kvm` tells.
-- `sudo`, `ufw` and `jq`.
-- [Tailscale](https://tailscale.com/download), logged in.
-
-```sh
-git clone https://github.com/thisismydesign/umber-vm && cd umber-vm
-```
-
-`host/create-vm.sh` installs incus and the firewall rules on first use, the same as supabase-vm's; both kinds of VM run side by side.
-
-Incus MUST find GNU `dd` first, or snapshots fail with `dd: IO error: Invalid input`. Ubuntu 25.10 and later default to uutils' `dd`, which cannot copy a VM's disk (seen with 0.10.0 on 26.04). When `dd --version` says `uutils`:
-
-```sh
-sudo apt-get install gnu-coreutils
-sudo ln -s /usr/bin/gnudd /usr/local/bin/dd   # no restart needed
-```
-
-The host MUST have no public ports, and where it runs Docker, its ufw MUST drop new connections from the public interface in `DOCKER-USER`. `/etc/ufw/after.rules` MUST declare `DOCKER-USER` once; `create-vm.sh` declares it only when no earlier block does. Check with `sudo iptables -L DOCKER-USER -n`.
-
-### Tailnet policy
-
-A tailnet's first policy lets every device reach every other on every port, so a VM that is broken into reaches the host's SSH that way. The policy MUST NOT let a VM open connections. In the [admin console](https://login.tailscale.com/admin/acls), for a tailnet with nothing else in it:
+**Tailscale:** install it on the machine and log in. Then add this to your [access policy](https://login.tailscale.com/admin/acls), in place of the default rule that lets every device reach every other. It keeps the VMs away from your other devices, lets you and your CI reach the VMs, and lets them publish an API.
 
 ```json
 {
@@ -56,99 +24,129 @@ A tailnet's first policy lets every device reach every other on every port, so a
 }
 ```
 
-The policy MUST be there before the first VM: `create-vm.sh` logs each in as `tag:vm`, which an admin approves, and Tailscale refuses a tag it does not know. A VM without the tag counts as its owner's own device. From a VM, `timeout 5 bash -c '</dev/tcp/<host's tailnet IP>/22'` MUST fail.
+**Cloudflare:** add your domain to Cloudflare.
 
-## Per project
-
-```sh
-host/create-vm.sh umber-<project> https://<frontend-url>   # about a minute
-# approve the printed Tailscale login URL, then:
-host/deploy.sh umber-<project> release/                    # what runs in it, see below
-sudo incus exec umber-<project> -- /opt/umber-vm/expose.sh
-```
-
-The first deploy makes the keys. They live in `/etc/umber/env` inside the VM, with any other [variable](https://github.com/thisismydesign/umber/blob/main/docs/deploy.md#variables) worth setting; restart `umber` after a change. Keep a copy, which is gitignored:
+## 2. Create a VM
 
 ```sh
-sudo incus file pull umber-<project>/etc/umber/env - > .env.umber-<project>
+git clone https://github.com/thisismydesign/umber-vm && cd umber-vm
+host/create-vm.sh <project> https://<your-frontend>
 ```
 
-## Deploying a project to it
+This first checks your machine. If anything is missing, it lists what to install and stops. At the end, it prints a Tailscale link. Open it to approve the VM.
 
-A release is a directory:
-
-| | |
-| --- | --- |
-| `umber` | The binary: prepares the database, and serves unless there is a `server` |
-| `server` | Optional. The application's own binary, built on the library, when it has functions |
-| `migrations/` | Optional. The application's, usually `supabase/migrations` |
+For Cloudflare, also pass the address your API will have:
 
 ```sh
-gh run download -R thisismydesign/umber -n umber-x86_64-linux -D release
-cp -r supabase/migrations release/
+UMBER_PUBLIC_URL=https://<your-api> host/create-vm.sh <project> https://<your-frontend>
 ```
 
-It MUST NOT hold links. Binaries MUST be built against glibc 2.41 or older; any GitHub Ubuntu runner up to 24.04 does.
+## 3. Deploy
 
-A deploy applies the new migrations, switches to the release and checks that it answers. If a migration fails, nothing is switched; if the server does not answer, the previous release is put back. Migrations that ran stay.
-
-From GitHub Actions, after joining the tailnet with `tailscale/github-action` (OAuth client tagged `tag:ci`):
+Download Umber into a `release` folder, add your database migrations if you have any, and deploy the folder:
 
 ```sh
-tar -cf - -C release . | ssh -i <key> -o StrictHostKeyChecking=accept-new root@<vm>.<tailnet>.ts.net
+mkdir -p release
+curl -L https://github.com/thisismydesign/umber/releases/latest/download/umber-x86_64-linux.tar.gz | tar xz -C release
+cp -r <your-app>/supabase/migrations release/
+host/deploy.sh <project> release
 ```
 
-`create-vm.sh` generates the SSH key on the host as `~/.ssh/<vm>-ci`; its private half is a repo secret. It can deploy and nothing else: no shell, no tunnel. Tailscale SSH is off in the VM, so OpenSSH and `authorized_keys` decide, not the SSH policy.
+If your app has [functions written in Rust](https://github.com/thisismydesign/umber/blob/main/docs/functions-in-rust.md), add the server you built as `release/server`. Functions in TypeScript are [not supported yet](https://github.com/thisismydesign/umber-vm/issues/4).
 
-The frontend gets `https://<vm>.<tailnet>.ts.net` as its URL and `UMBER_PUBLISHABLE_KEYS` as its key.
+Deploy the same way to update Umber or your app. If a deploy fails, the previous version keeps running, but migrations that already ran are not undone.
 
-## Coming from supabase-vm
-
-- One command replaces `supabase db push`, copying functions and restarting them. PostgreSQL is not on the tailnet, so there is no `SUPABASE_DB_URL`, and `tag:ci` needs no 5432.
-- Edge Functions become handlers in the project's `server`. Umber can also run them on Deno, which this VM does not have. They are [written in Rust](https://github.com/thisismydesign/umber/blob/main/docs/functions-in-rust.md).
-- Umber's own dashboard replaces Studio: `UMBER_STUDIO=true` in `/etc/umber/env` serves it at `/studio/`, on the public address too, behind a secret key.
-- Clients cannot watch tables (`postgres_changes`); that needs `wal_level = logical`. Broadcast and presence work.
-- Moving users, rows and files is [Umber's to describe](https://github.com/thisismydesign/umber/blob/main/docs/deploy.md#moving-from-supabase). Put Supabase's JWT secret and API keys in `/etc/umber/env` before the first deploy, and no new ones are made.
-
-## Footprint
-
-Defaults: 2 vCPU, 512 MiB, 10 GiB, settable per VM on `create-vm.sh`. The same application's backend on both, 2026-12-25; the Supabase VM has 4 vCPU, 3 GiB and has been in use for weeks, the Umber one was new and not logged in to Tailscale:
-
-| Idle                        | supabase-vm | umber-vm      |
-| --------------------------- | ----------- | ------------- |
-| CPU, of one core            | 21%         | 1%            |
-| Memory used in the VM       | 2.2 GiB     | 0.17 GiB      |
-| Memory the host gives up    | 2.7 GiB     | 0.43–0.54 GiB |
-| Disk on the host            | 13 GiB      | 1.0 GiB       |
-
-Under load, 16 to 64 connections reading, writing, signing in and fetching images, 190 MiB of the 512 stayed available. On those 2 vCPU it answered 5,100 one-row reads, 1,800 inserts or 44 sign-ins a second.
-
-- 512 MiB is the least: with 384, installing packages and Umber's compatibility suite run out of memory. A project whose images are transformed SHOULD have more; Umber [asks for](https://github.com/thisismydesign/umber/blob/main/docs/deploy.md#what-it-needs) 1 GiB beside PostgreSQL.
-- Memory is a hard cap: the guest drops cache, then kills a process, and the host is never affected. What the guest frees goes back to the host. Change it with `sudo incus config set <vm> limits.memory=1GiB`.
-- The disk is sparse, so the limit is a cap, not a cost. It can grow later and not shrink. Pictures and other files count towards it; blocks they free return to the host weekly.
-
-## Operate
-
-Nothing upgrades itself.
-
-| Task      | Command                                                                                             |
-| --------- | --------------------------------------------------------------------------------------------------- |
-| Shell     | `sudo incus exec <vm> -- bash` on the host                                                          |
-| Database  | `sudo incus exec <vm> -- runuser -u postgres psql`                                                  |
-| Logs      | `sudo incus exec <vm> -- journalctl -fu umber`; `-t postgres` for the database                      |
-| Snapshot  | `sudo incus snapshot create <vm> before-<change>`; holds the database, files and keys               |
-| Roll back | `sudo incus snapshot restore <vm> before-<change>`, or deploy the older release to keep the data    |
-| Clean up  | `sudo incus snapshot delete <vm> before-<change>`                                                   |
-| Upgrade   | Umber: deploy. The rest: `sudo incus exec <vm> -- bash -c 'apt-get update && apt-get -y upgrade'`   |
-
-A snapshot pauses the VM for a few seconds and takes as much disk as the VM uses. It lives on the same disk as the VM, so it is not a backup. An export is a file that can leave the host. Made from a copy, it takes no more than the snapshot's pause, and the VM's disk use once more until the copy is gone. It has the keys in it, so only root may read it:
+To deploy from CI, send the folder to the VM over SSH. `create-vm.sh` generates a key for this and saves it as `~/.ssh/<project>-ci`. Add it to your CI as a secret. The CI job also needs a connection to the VM, for example by joining your Tailscale network with the tag `tag:ci`.
 
 ```sh
-sudo incus snapshot create <vm> export
-sudo incus copy <vm>/export <vm>-export
-sudo incus snapshot delete <vm> export
-sudo sh -c 'umask 077; incus export <vm>-export /var/backups/<vm>.tar.gz --instance-only'
-sudo incus delete <vm>-export
+tar -cf - -C release . | ssh -i <key-file> -o StrictHostKeyChecking=accept-new root@<vm-address>
 ```
 
-`sudo incus import /var/backups/<vm>.tar.gz <vm>` brings it back, once no VM has that name.
+## 4. Publish the API
+
+**Tailscale:** run this. It prints the API's address.
+
+```sh
+sudo incus exec <project> -- /opt/umber-vm/expose.sh
+```
+
+**Cloudflare:** [create a tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/) in the dashboard and choose Debian. Run the commands it shows inside the VM, which you enter with `sudo incus exec <project> -- bash`. Then publish an application on the tunnel, with your API's address as the hostname and `http://localhost:8000` as the service.
+
+## 5. Connect your frontend
+
+Use the API's address as the Supabase URL, and this as the key:
+
+```sh
+sudo incus exec <project> -- grep UMBER_PUBLISHABLE_KEYS /etc/umber/env
+```
+
+## Settings
+
+Umber's settings are in `/etc/umber/env` in the VM. Its docs [list them all](https://github.com/thisismydesign/umber/blob/main/docs/deploy.md#variables). Restart Umber after a change:
+
+```sh
+sudo incus exec <project> -- systemctl restart umber
+```
+
+## Useful commands
+
+| To                       | Run                                                                           |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| Open a shell             | `sudo incus exec <project> -- bash`                                           |
+| Query the database       | `sudo incus exec <project> -- runuser -u postgres psql`                       |
+| Follow Umber's logs      | `sudo incus exec <project> -- journalctl -fu umber`                           |
+| Follow PostgreSQL's logs | `sudo incus exec <project> -- journalctl -ft postgres`                        |
+| Update system packages   | `sudo incus exec <project> -- bash -c 'apt-get update && apt-get -y upgrade'` |
+
+## Snapshots and backups
+
+Both contain the whole VM: database, files and keys.
+
+A snapshot is for undoing a change. It is stored on the same disk as the VM, and the VM pauses while it is taken:
+
+```sh
+sudo incus snapshot create <project> before-change
+sudo incus snapshot restore <project> before-change
+sudo incus snapshot delete <project> before-change
+```
+
+A backup is a file you can copy to another machine. It is made from a temporary copy, so the VM only pauses for the snapshot:
+
+```sh
+sudo incus snapshot create <project> export
+sudo incus copy <project>/export <project>-export
+sudo incus snapshot delete <project> export
+sudo sh -c 'umask 077; incus export <project>-export /var/backups/<project>.tar.gz --instance-only'
+sudo incus delete <project>-export
+```
+
+To restore a backup, delete the VM if it still exists, then:
+
+```sh
+sudo incus import /var/backups/<project>.tar.gz <project>
+```
+
+## VM size
+
+The default is 2 CPU cores, 512 MiB of memory and 10 GiB of disk. 512 MiB is also the minimum. Give it 1 GiB or more if your app resizes images. To pick a size when you create the VM:
+
+```sh
+host/create-vm.sh <project> https://<your-frontend> 4 1GiB 20GiB
+```
+
+To change it later:
+
+```sh
+sudo incus config set <project> limits.cpu=4 limits.memory=1GiB
+sudo incus config device set <project> root size=20GiB
+sudo incus restart <project>
+```
+
+The disk can grow but not shrink. It only takes up the space the VM actually uses.
+
+## How the isolation works
+
+A VM can reach the internet, but not the host, its local network or other VMs. The host can reach the VM. PostgreSQL only accepts connections from inside the VM.
+
+- **With Tailscale,** the VM is also a device on your Tailscale network. The access policy above keeps it from connecting to your other devices.
+- **With Cloudflare,** the tunnel only passes on requests to the API.
