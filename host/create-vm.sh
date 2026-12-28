@@ -59,7 +59,7 @@ QEMU="-global mch.extended-tseg-mbytes=16 -global virtio-balloon-pci.free-page-r
 # incus takes instance settings from stdin when it is not a terminal.
 $INCUS launch images:debian/13 "$NAME" --vm \
   -c limits.cpu="$CPU" -c limits.memory="$MEM" -c boot.autostart=true -c raw.qemu="$QEMU" \
-  -d root,size="$DISK" -d eth0,security.acls=umber </dev/null
+  -d root,size="$DISK" -d eth0,security.acls=umber -d eth0,security.mac_filtering=true -d eth0,security.ipv4_filtering=true </dev/null
 echo "waiting for the VM agent"
 await_agent
 $INCUS file push -q -r "$HERE/vm" "$NAME/opt/"
@@ -70,8 +70,9 @@ $INCUS file push -q ~/.ssh/"$NAME"-ci.pub "$NAME/opt/umber-vm/ci.pub"
 $INCUS exec "$NAME" -- bash /opt/umber-vm/setup.sh "$PUBLIC_URL" "$SITE_URL"
 $INCUS restart "$NAME"   # setup.sh changed the kernel's command line
 await_agent
+# Tagged from the start: until it is, a VM counts as its owner's own device and reaches what they do.
 # Not Tailscale SSH: it takes over port 22 and the tailnet's SSH policy, not authorized_keys, would decide who gets in.
-$INCUS exec "$NAME" -- tailscale up --hostname "$NAME" --timeout 10s 2>&1 | grep -E "https://|Success" || true
+$INCUS exec "$NAME" -- tailscale up --hostname "$NAME" --advertise-tags tag:vm --timeout 10s 2>&1 | grep -E "https://|Success" || true
 echo "approve the login URL above, then run:"
 echo "  host/deploy.sh $NAME <release>"
 echo "  sudo incus exec $NAME -- /opt/umber-vm/expose.sh"
