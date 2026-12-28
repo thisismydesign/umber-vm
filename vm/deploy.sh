@@ -3,6 +3,7 @@
 #   umber         the binary that prepares the database, and serves unless there is a
 #   server        an application's own binary built on the library
 #   migrations/   the application's, optional
+#   functions/    its functions in TypeScript, optional, with their config.toml beside it; the VM needs Deno
 # and holds no links: root would follow them out of it.
 # One that does not answer gives way to the last one that did; its migrations stay.
 set -euo pipefail
@@ -19,6 +20,12 @@ tar -xmf - -C "$NEW" --no-same-owner --no-same-permissions
 chmod -R go+rX "$NEW"
 [ -e "$NEW/server" ] || ln -s umber "$NEW/server"
 chmod 755 "$NEW/umber" "$NEW/server"
+if command -v deno >/dev/null; then
+  mkdir -p "$NEW/functions"
+elif [ -d "$NEW/functions" ]; then
+  echo "functions/ needs Deno, which /opt/umber-vm/deno.sh installs in this VM" >&2
+  exit 1
+fi
 grep -q '^UMBER_JWT_SECRET=' /etc/umber/env || runuser -u nobody -- "$NEW/umber" keys >> /etc/umber/env
 
 MIGRATIONS=()

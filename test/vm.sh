@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
 # Creates a VM as the README says, tries what it promises and removes it. Usage: test/vm.sh [release]
+# Without a release it is the latest Umber.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-RELEASE=${1:-test/release}
 VM=umber-test
+DENO_VM=umber-test-deno
 NEIGHBOUR=umber-test-neighbour
+for TAKEN in "$VM" "$DENO_VM" "$NEIGHBOUR"; do
+  ! sudo incus info "$TAKEN" </dev/null >/dev/null 2>&1 || { echo "$TAKEN exists; another test may be using it" >&2; exit 1; }
+done
 WORK=$(mktemp -d)
+RELEASE=${1:-$WORK/release}
 finish() {
   STATUS=$?
   [ $STATUS = 0 ] || in_vm journalctl _SYSTEMD_UNIT=umber.service + SYSLOG_IDENTIFIER=postgres + UNIT=umber.service -n 40 --no-pager || true
+  wait
   sudo incus delete -f "$VM" </dev/null || true
+  sudo incus delete -f "$DENO_VM" </dev/null 2>/dev/null || true
   sudo incus delete -f "$NEIGHBOUR" </dev/null 2>/dev/null || true
-  rm -rf "$WORK" ~/.ssh/"$VM"-ci ~/.ssh/"$VM"-ci.pub
+  rm -rf "$WORK" ~/.ssh/"$VM"-ci{,.pub} ~/.ssh/"$DENO_VM"-ci{,.pub}
   exit $STATUS
 }
 trap finish EXIT
@@ -27,10 +34,16 @@ answers() {
   done
   fail "nothing answers"
 }
+greeting() { sudo incus exec "$1" -- curl -fsS -m 60 "http://127.0.0.1:8000/functions/v1/greet${2:-}" </dev/null; }
 current() { in_vm readlink /opt/umber/current; }
 check() { echo "== $1"; }
 fail() { echo "FAILED: $1" >&2; exit 1; }
 refused() { if "$@" >"$WORK/output" 2>&1; then cat "$WORK/output"; fail "not refused: $*"; fi; }
+
+if [ $# = 0 ]; then
+  cp -R test/release "$RELEASE"
+  curl -fsSL https://github.com/thisismydesign/umber/releases/latest/download/umber-x86_64-linux.tar.gz | tar -xz -C "$RELEASE"
+fi
 
 check "a host that lacks something is told"
 mkdir "$WORK/bin"
@@ -42,6 +55,8 @@ refused env PATH="$WORK/bin:$PATH" host/create-vm.sh "$VM" http://localhost:3000
 
 check "a VM from nothing"
 host/create-vm.sh "$VM" http://localhost:3000
+host/create-vm.sh --deno "$DENO_VM" http://localhost:3000 >"$WORK/deno" 2>&1 &
+CREATION=$!
 
 check "a release"
 host/deploy.sh "$VM" "$RELEASE"
@@ -124,6 +139,47 @@ check "PostgreSQL is there for the service alone"
 [ -z "$(in_vm ss -Hltn 'sport = :5432')" ] || fail "PostgreSQL listens on the network"
 refused in_vm runuser -u umber -- psql -U postgres -d postgres -c "select 1"
 refused in_vm runuser -u nobody -- psql -U authenticator -d postgres -c "select 1"
+
+check "functions in TypeScript are refused without Deno, and run once it is there"
+SERVING=$(current)
+cp -R "$RELEASE" "$WORK/greeting"
+cp -R test/functions "$WORK/greeting/functions"
+printf '[functions.greet]\nverify_jwt = false\n' > "$WORK/greeting/config.toml"
+refused host/deploy.sh "$VM" "$WORK/greeting"
+grep -q "needs Deno" "$WORK/output" || fail "not told that Deno is missing"
+[ "$(current)" = "$SERVING" ] || fail "serving $(current), not $SERVING"
+in_vm /opt/umber-vm/deno.sh
+in_vm sh -c 'echo NAME=reader > /etc/umber/functions.env'
+in_vm systemctl restart umber
+answers
+host/deploy.sh "$VM" "$WORK/greeting"
+[ "$(greeting "$VM")" = "hello reader" ] || fail "no greeting"
+
+check "functions go back with a release that does not answer"
+cp -R "$WORK/greeting" "$WORK/rude"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/rude/server"
+echo 'Deno.serve(() => new Response("go away"));' > "$WORK/rude/functions/greet/index.ts"
+refused host/deploy.sh "$VM" "$WORK/rude"
+[ "$(greeting "$VM")" = "hello reader" ] || fail "no greeting"
+
+check "a function finishes while the server restarts"
+greeting "$VM" "?after=3000" > "$WORK/slow-greeting" &
+SLOW=$!
+sleep 1
+in_vm systemctl restart umber
+wait $SLOW
+[ "$(cat "$WORK/slow-greeting")" = "hello reader" ] || fail "it was cut off"
+
+check "a function that takes too much memory goes alone"
+STARTED=$(in_vm systemctl show umber -p MainPID)
+refused greeting "$VM" "?mebibytes=4096"
+[ "$(greeting "$VM")" = "hello reader" ] || fail "no greeting"
+[ "$(in_vm systemctl show umber -p MainPID)" = "$STARTED" ] || fail "the server went with it"
+
+check "a VM made with --deno runs functions"
+wait $CREATION || { cat "$WORK/deno"; fail "no VM"; }
+host/deploy.sh "$DENO_VM" "$WORK/greeting"
+[ "$(greeting "$DENO_VM")" = "hello stranger" ] || fail "no greeting"
 
 check "a snapshot brings back the data"
 sql "create table public.snapshot as select 'before' as value" >/dev/null

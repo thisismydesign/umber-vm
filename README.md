@@ -33,6 +33,8 @@ git clone https://github.com/thisismydesign/umber-vm && cd umber-vm
 host/create-vm.sh <project> https://<your-frontend>
 ```
 
+If your app has Edge Functions in TypeScript, add `--deno` before the project's name. This installs [Deno](https://deno.com) in the VM, which runs them.
+
 This first checks your machine. If anything is missing, it lists what to install and stops. At the end, it prints a Tailscale link. Open it to approve the VM.
 
 For Cloudflare, also pass the address your API will have:
@@ -52,7 +54,10 @@ cp -r <your-app>/supabase/migrations release/
 host/deploy.sh <project> release
 ```
 
-If your app has [functions written in Rust](https://github.com/thisismydesign/umber/blob/main/docs/functions-in-rust.md), add the server you built as `release/server`. Functions in TypeScript are [not supported yet](https://github.com/thisismydesign/umber-vm/issues/4).
+If your app has Edge Functions, add them too. An app can have both kinds:
+
+- **In TypeScript:** `cp -r <your-app>/supabase/functions <your-app>/supabase/config.toml release/`. The VM needs [Deno](#functions-in-typescript).
+- **In [Rust](https://github.com/thisismydesign/umber/blob/main/docs/functions-in-rust.md):** add the server you built as `release/server`.
 
 Deploy the same way to update Umber or your app. If a deploy fails, the previous version keeps running, but migrations that already ran are not undone.
 
@@ -88,6 +93,20 @@ Umber's settings are in `/etc/umber/env` in the VM. Its docs [list them all](htt
 sudo incus exec <project> -- systemctl restart umber
 ```
 
+## Functions in TypeScript
+
+These need Deno in the VM. If you created the VM without `--deno`, you can still add it, then deploy again. Also give the VM [more memory](#vm-size).
+
+```sh
+sudo incus exec <project> -- /opt/umber-vm/deno.sh
+```
+
+Put your functions' secrets in `/etc/umber/functions.env` in the VM, one `NAME=value` per line, and restart Umber. They replace values of the same name in `config.toml`. `.env` files in the release are ignored.
+
+Functions can use the database through `supabase-js`. They can't connect to it directly with `SUPABASE_DB_URL`, because PostgreSQL in the VM has no network port.
+
+Deno makes the VM's protection around Umber slightly weaker, so leave it out if you don't need it.
+
 ## Useful commands
 
 | To                       | Run                                                                           |
@@ -97,6 +116,7 @@ sudo incus exec <project> -- systemctl restart umber
 | Follow Umber's logs      | `sudo incus exec <project> -- journalctl -fu umber`                           |
 | Follow PostgreSQL's logs | `sudo incus exec <project> -- journalctl -ft postgres`                        |
 | Update system packages   | `sudo incus exec <project> -- bash -c 'apt-get update && apt-get -y upgrade'` |
+| Update Deno              | `sudo incus exec <project> -- sh -c 'deno upgrade && systemctl restart umber'` |
 
 ## Snapshots and backups
 
@@ -128,7 +148,7 @@ sudo incus import /var/backups/<project>.tar.gz <project>
 
 ## VM size
 
-The default is 2 CPU cores, 512 MiB of memory and 10 GiB of disk. 512 MiB is also the minimum. Give it 1 GiB or more if your app resizes images. To pick a size when you create the VM:
+The default is 2 CPU cores, 512 MiB of memory and 10 GiB of disk. 512 MiB is also the minimum. Give it 1 GiB or more if your app resizes images. With `--deno`, the default is 1 GiB: a function in use takes 50 to 70 MiB, and may take over 256 MiB. To pick a size when you create the VM:
 
 ```sh
 host/create-vm.sh <project> https://<your-frontend> 4 1GiB 20GiB

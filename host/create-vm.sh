@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Create an Umber VM on this host. Usage: host/create-vm.sh <name> <frontend-url> [cpu] [memory] [disk]
-# UMBER_PUBLIC_URL=https://... makes one for a tunnel other than Tailscale's.
+# Create an Umber VM on this host. Usage: host/create-vm.sh [--deno] <name> <frontend-url> [cpu] [memory] [disk]
+# --deno is for functions in TypeScript. UMBER_PUBLIC_URL=https://... makes one for a tunnel other than Tailscale's.
 set -euo pipefail
+DENO=; LEAST=512MiB
+[ "${1:-}" != --deno ] || { DENO=yes; LEAST=1GiB; shift; }
 NAME=${1:?vm name, e.g. umber-notes}
 SITE_URL=${2:?frontend url, e.g. https://notes.example.com}
-CPU=${3:-2}; MEM=${4:-512MiB}; DISK=${5:-10GiB}
+CPU=${3:-2}; MEM=${4:-$LEAST}; DISK=${5:-10GiB}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 
 need() { "${@:2}" >/dev/null 2>&1 || LACKS+=("$1"); }
@@ -93,6 +95,7 @@ $INCUS exec "$NAME" -- mv /opt/vm /opt/umber-vm
 [ -f ~/.ssh/"$NAME"-ci ] || ssh-keygen -q -t ed25519 -N "" -C "$NAME-ci" -f ~/.ssh/"$NAME"-ci
 $INCUS file push -q ~/.ssh/"$NAME"-ci.pub "$NAME/opt/umber-vm/ci.pub"
 $INCUS exec "$NAME" -- bash /opt/umber-vm/setup.sh "$PUBLIC_URL" "$SITE_URL"
+[ -z "$DENO" ] || $INCUS exec "$NAME" -- /opt/umber-vm/deno.sh
 $INCUS restart "$NAME"   # setup.sh changed the kernel's command line
 await_agent
 # Tagged from the start: until it is, a VM counts as its owner's own device and reaches what they do.
