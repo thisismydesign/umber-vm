@@ -1,6 +1,6 @@
 # umber-vm
 
-Self-hosted Umber, one VM per project, on a VPS. The VM is the boundary between production data and everything else on the host.
+Self-hosted Umber, one VM per project. The VM is the boundary between production data and everything else on the host.
 
 ## Docs
 
@@ -10,7 +10,7 @@ Self-hosted Umber, one VM per project, on a VPS. The VM is the boundary between 
 ## Layout
 
 ```
-host/                    run on the VPS: create a VM, deploy a release into it
+host/                    run on the host: create a VM, deploy a release into it
 vm/                      pushed into the VM as /opt/umber-vm: setup, deploy, exposure, the service, PostgreSQL's settings
 test/vm.sh               creates `umber-test`, tries what the README promises, deletes it; CI runs it on every pull request and on `main`
 test/release/            a stand-in for Umber, whose binary CI cannot fetch
@@ -27,4 +27,5 @@ release/                 what to deploy; gitignored
 - What Umber itself should do belongs in Umber.
 - Scripts MUST pass `shellcheck host/*.sh vm/*.sh test/*.sh` and `test/vm.sh`. A change to what Umber meets in the VM MUST also pass `test/vm.sh <release>` with the real binary, and Umber's `node compat/run.ts external` against a new VM. The suite needs `UMBER_LISTEN=0.0.0.0:8000`, `UMBER_PUBLIC_URL=http://<vm-ip>:8000`, and the URLs, limits, S3 keys and schemas of `compat/lib/stack.ts` and `compat/run.ts` in that VM's `/etc/umber/env`.
 - Code MUST explain itself; comments SHOULD NOT be needed. Comments and docs MAY record a reason the code cannot show and MUST NOT explain how it works.
-- All prose — comments, docs, messages — MUST stay terse; prescriptions use RFC 2119.
+- `README.md` is for people: plain words, whole sentences, nothing obvious or that the scripts already say.
+- All other prose — comments, docs, messages — MUST stay terse; prescriptions use RFC 2119.
