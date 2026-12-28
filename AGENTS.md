@@ -27,5 +27,4 @@ release/                 what to deploy; gitignored
 - What Umber itself should do belongs in Umber.
 - Scripts MUST pass `shellcheck host/*.sh vm/*.sh test/*.sh` and `test/vm.sh`. A change to what Umber meets in the VM MUST also pass `test/vm.sh <release>` with the real binary, and Umber's `node compat/run.ts external` against a new VM. The suite needs `UMBER_LISTEN=0.0.0.0:8000`, `UMBER_PUBLIC_URL=http://<vm-ip>:8000`, and the URLs, limits, S3 keys and schemas of `compat/lib/stack.ts` and `compat/run.ts` in that VM's `/etc/umber/env`.
 - Code MUST explain itself; comments SHOULD NOT be needed. Comments and docs MAY record a reason the code cannot show and MUST NOT explain how it works.
-- `README.md` is for people: plain words, whole sentences, nothing obvious or that the scripts already say.
-- All other prose — comments, docs, messages — MUST stay terse; prescriptions use RFC 2119.
+- All prose — comments, docs, messages — MUST stay terse; prescriptions use RFC 2119.
