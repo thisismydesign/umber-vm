@@ -3,6 +3,7 @@
 #   umber         the binary that prepares the database, and serves unless there is a
 #   server        an application's own binary built on the library
 #   migrations/   the application's, optional
+# and holds no links: root would follow them out of it.
 # One that does not answer gives way to the last one that did; its migrations stay.
 set -euo pipefail
 umask 022
@@ -10,11 +11,11 @@ cd /opt/umber
 exec 9>.lock && flock 9
 OLD=$(readlink current || true)
 NEW=releases/$(date -u +%Y%m%dT%H%M%S.%3N)
-DROP=$NEW
-trap 'rm -rf "$DROP"' EXIT
+trap 'for RELEASE in releases/*; do [ "$RELEASE" = "$(readlink current)" ] || rm -rf "$RELEASE"; done' EXIT
 
 mkdir -p "$NEW"
 tar -xmf - -C "$NEW" --no-same-owner --no-same-permissions
+[ -z "$(find "$NEW" ! -type f ! -type d)" ] || { echo "a release holds files and directories only" >&2; exit 1; }
 chmod -R go+rX "$NEW"
 [ -e "$NEW/server" ] || ln -s umber "$NEW/server"
 chmod 755 "$NEW/umber" "$NEW/server"
@@ -37,7 +38,6 @@ answers() {
   return 1
 }
 if serve "$NEW" && answers; then
-  DROP=$OLD
   echo "serving $NEW"
   exit
 fi

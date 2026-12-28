@@ -11,9 +11,9 @@ Self-hosted [Umber](https://github.com/thisismydesign/umber), a small Supabase-c
 | Public API | Funnel at `https://<vm>.<tailnet>.ts.net`                   | Cloudflare Tunnel at `https://<host>.<domain>` |
 | Deploy     | Tailscale GitHub Action joins CI to the tailnet; SSH 22     | SSH as a TCP service behind Access             |
 | Shell      | `sudo incus exec <vm> -- bash` on the host                  | The same                                       |
-| Depends on | Tailscale relays and account; disable key expiry per device | Cloudflare and the domain                      |
+| Depends on | Tailscale relays and account                                | Cloudflare and the domain                      |
 
-- **Network** — the VM reaches the internet and the host's DNS, not the host, its containers, its tailnet or other VMs; only the host connects in. `create-vm.sh` keeps this in the Incus ACL `umber`, and each run updates it for every VM that has it. The VM is also a device on the tailnet, where [the tailnet policy](#tailnet-policy) decides instead.
+- **Network** — the VM reaches the internet and the host's DNS, not the host, its containers, its tailnet or other VMs; only the host connects in. `create-vm.sh` keeps this in the Incus ACL `umber`, and each run updates it for every VM that has it. Nor can the VM take another's IPv4 address; IPv6 ones it can. The VM is also a device on the tailnet, where [the tailnet policy](#tailnet-policy) decides instead.
 
 Tailscale is what the scripts set up today. Swap to the domain once it exists: install cloudflared in the VM, route the hostname to `localhost:8000`, set `UMBER_PUBLIC_URL` in `/etc/umber/env` and restart `umber`.
 
@@ -56,13 +56,13 @@ A tailnet's first policy lets every device reach every other on every port, so a
 }
 ```
 
-Each VM MUST have the tag, or it counts as its owner's own device: Machines → the VM → Edit tags → `tag:vm`. From a tagged VM, `timeout 5 bash -c '</dev/tcp/<host's tailnet IP>/22'` MUST fail.
+The policy MUST be there before the first VM: `create-vm.sh` logs each in as `tag:vm`, which an admin approves, and Tailscale refuses a tag it does not know. A VM without the tag counts as its owner's own device. From a VM, `timeout 5 bash -c '</dev/tcp/<host's tailnet IP>/22'` MUST fail.
 
 ## Per project
 
 ```sh
 host/create-vm.sh umber-<project> https://<frontend-url>   # about a minute
-# approve the printed Tailscale login URL, tag the VM `tag:vm`, then:
+# approve the printed Tailscale login URL, then:
 host/deploy.sh umber-<project> release/                    # what runs in it, see below
 sudo incus exec umber-<project> -- /opt/umber-vm/expose.sh
 ```
@@ -88,7 +88,7 @@ gh run download -R thisismydesign/umber -n umber-x86_64-linux -D release
 cp -r supabase/migrations release/
 ```
 
-Binaries MUST be built against glibc 2.41 or older; any GitHub Ubuntu runner up to 24.04 does.
+It MUST NOT hold links. Binaries MUST be built against glibc 2.41 or older; any GitHub Ubuntu runner up to 24.04 does.
 
 A deploy applies the new migrations, switches to the release and checks that it answers. If a migration fails, nothing is switched; if the server does not answer, the previous release is put back. Migrations that ran stay.
 
@@ -141,12 +141,14 @@ Nothing upgrades itself.
 | Clean up  | `sudo incus snapshot delete <vm> before-<change>`                                                   |
 | Upgrade   | Umber: deploy. The rest: `sudo incus exec <vm> -- bash -c 'apt-get update && apt-get -y upgrade'`   |
 
-A snapshot pauses the VM for a few seconds and takes as much disk as the VM uses. It lives on the same disk as the VM, so it is not a backup. An export is a file that can leave the host; the VM is down for about 35 seconds. It has the keys in it, so only root may read it:
+A snapshot pauses the VM for a few seconds and takes as much disk as the VM uses. It lives on the same disk as the VM, so it is not a backup. An export is a file that can leave the host. Made from a copy, it takes no more than the snapshot's pause, and the VM's disk use once more until the copy is gone. It has the keys in it, so only root may read it:
 
 ```sh
-sudo incus stop <vm>
-sudo sh -c 'umask 077; incus export <vm> /var/backups/<vm>.tar.gz --instance-only'
-sudo incus start <vm>
+sudo incus snapshot create <vm> export
+sudo incus copy <vm>/export <vm>-export
+sudo incus snapshot delete <vm> export
+sudo sh -c 'umask 077; incus export <vm>-export /var/backups/<vm>.tar.gz --instance-only'
+sudo incus delete <vm>-export
 ```
 
-`sudo incus import /var/backups/<vm>.tar.gz` brings it back, once no VM has that name.
+`sudo incus import /var/backups/<vm>.tar.gz <vm>` brings it back, once no VM has that name.

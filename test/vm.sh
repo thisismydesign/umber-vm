@@ -47,6 +47,25 @@ refused host/deploy.sh "$VM" "$WORK/broken"
 answers
 [ "$(current)" = "$SERVING" ] || fail "serving $(current), not $SERVING"
 
+check "a release with a link in it is refused"
+cp -R "$RELEASE" "$WORK/linked"
+ln -sf /etc/umber/env "$WORK/linked/server"
+refused host/deploy.sh "$VM" "$WORK/linked"
+[ "$(in_vm stat -c %a /etc/umber/env)" = 600 ] || fail "the link was followed"
+[ "$(current)" = "$SERVING" ] || fail "serving $(current), not $SERVING"
+
+check "a deploy killed as the release starts leaves one that serves"
+cp -R "$RELEASE" "$WORK/slow"
+rm -f "$WORK/slow/server"
+printf '#!/bin/sh\nsleep 5\nexec /opt/umber/current/umber serve\n' > "$WORK/slow/server"
+host/deploy.sh "$VM" "$WORK/slow" >"$WORK/output" 2>&1 &
+until [ "$(current)" != "$SERVING" ]; do sleep 0.2; done
+in_vm pkill -TERM -f /opt/umber-vm/deploy.sh
+refused wait $!
+in_vm systemctl restart umber
+answers
+SERVING=$(current)
+
 check "a migration that fails switches nothing"
 cp -R "$RELEASE" "$WORK/unmigrated"
 mkdir -p "$WORK/unmigrated/migrations"
@@ -83,6 +102,15 @@ for ADDRESS in $(addresses "$VM"); do
   timeout 5 bash -c "</dev/tcp/$ADDRESS/22" || fail "the host does not reach $ADDRESS"
   refused in_neighbour timeout 5 bash -c "</dev/tcp/$ADDRESS/22"
 done
+
+check "a VM cannot take its neighbour's address"
+THEIRS=$(grep -F . <<<"$NEAR")
+GATEWAY=$(in_vm ip -j route show default | jq -r '.[0].gateway')
+in_vm ip address add "$THEIRS/32" dev enp5s0
+in_vm ip neigh flush dev enp5s0
+refused in_vm curl -s -m 2 --interface "$THEIRS" "http://$GATEWAY"
+[[ $(ip neigh show "$THEIRS") != *$(in_vm cat /sys/class/net/enp5s0/address)* ]] || fail "the host takes the VM for its neighbour"
+in_vm ip address delete "$THEIRS/32" dev enp5s0
 
 check "PostgreSQL is there for the service alone"
 [ -z "$(in_vm ss -Hltn 'sport = :5432')" ] || fail "PostgreSQL listens on the network"
