@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Create a Ferrumbase VM on this host. Usage: host/create-vm.sh <name> <frontend-url> [cpu] [memory] [disk]
+# Create an Umber VM on this host. Usage: host/create-vm.sh <name> <frontend-url> [cpu] [memory] [disk]
 set -euo pipefail
-NAME=${1:?vm name, e.g. ferrumbase-stash}
-SITE_URL=${2:?frontend url, e.g. https://stash.example.workers.dev}
+NAME=${1:?vm name, e.g. umber-notes}
+SITE_URL=${2:?frontend url, e.g. https://notes.example.com}
 CPU=${3:-2}; MEM=${4:-512MiB}; DISK=${5:-10GiB}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 
@@ -37,8 +37,8 @@ await_agent() { until $INCUS exec "$NAME" -- true 2>/dev/null; do sleep 1; done;
 # On the VM's own network card, so it holds before ufw, Docker's rules and Tailscale's, and for VMs on the same bridge.
 # The host's addresses are listed because its public one is in no private range.
 addresses() { ip -j address show "$@" | jq -r '[.[].addr_info[] | select(.scope == "global").local] | join(",")'; }
-$INCUS network acl show ferrumbase </dev/null >/dev/null 2>&1 || $INCUS network acl create ferrumbase </dev/null
-$INCUS network acl edit ferrumbase <<ACL
+$INCUS network acl show umber </dev/null >/dev/null 2>&1 || $INCUS network acl create umber </dev/null
+$INCUS network acl edit umber <<ACL
 description: The internet and nothing nearer; only the host connects in
 egress:
 - action: reject
@@ -59,19 +59,19 @@ QEMU="-global mch.extended-tseg-mbytes=16 -global virtio-balloon-pci.free-page-r
 # incus takes instance settings from stdin when it is not a terminal.
 $INCUS launch images:debian/13 "$NAME" --vm \
   -c limits.cpu="$CPU" -c limits.memory="$MEM" -c boot.autostart=true -c raw.qemu="$QEMU" \
-  -d root,size="$DISK" -d eth0,security.acls=ferrumbase </dev/null
+  -d root,size="$DISK" -d eth0,security.acls=umber </dev/null
 echo "waiting for the VM agent"
 await_agent
 $INCUS file push -q -r "$HERE/vm" "$NAME/opt/"
-$INCUS exec "$NAME" -- mv /opt/vm /opt/ferrumbase-vm
+$INCUS exec "$NAME" -- mv /opt/vm /opt/umber-vm
 # CI deploys over SSH with this key; its private half becomes the project's repo secret.
 [ -f ~/.ssh/"$NAME"-ci ] || ssh-keygen -q -t ed25519 -N "" -C "$NAME-ci" -f ~/.ssh/"$NAME"-ci
-$INCUS file push -q ~/.ssh/"$NAME"-ci.pub "$NAME/opt/ferrumbase-vm/ci.pub"
-$INCUS exec "$NAME" -- bash /opt/ferrumbase-vm/setup.sh "$PUBLIC_URL" "$SITE_URL"
+$INCUS file push -q ~/.ssh/"$NAME"-ci.pub "$NAME/opt/umber-vm/ci.pub"
+$INCUS exec "$NAME" -- bash /opt/umber-vm/setup.sh "$PUBLIC_URL" "$SITE_URL"
 $INCUS restart "$NAME"   # setup.sh changed the kernel's command line
 await_agent
 # Not Tailscale SSH: it takes over port 22 and the tailnet's SSH policy, not authorized_keys, would decide who gets in.
 $INCUS exec "$NAME" -- tailscale up --hostname "$NAME" --timeout 10s 2>&1 | grep -E "https://|Success" || true
 echo "approve the login URL above, then run:"
 echo "  host/deploy.sh $NAME <release>"
-echo "  sudo incus exec $NAME -- /opt/ferrumbase-vm/expose.sh"
+echo "  sudo incus exec $NAME -- /opt/umber-vm/expose.sh"

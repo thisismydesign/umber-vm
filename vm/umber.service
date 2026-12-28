@@ -1,27 +1,27 @@
 [Unit]
-Description=Ferrumbase
+Description=Umber
 Wants=postgresql.service
 After=postgresql.service
-ConditionPathExists=/opt/ferrumbase/current
+ConditionPathExists=/opt/umber/current
 StartLimitIntervalSec=0
 
 [Service]
-User=ferrumbase
+User=umber
 # The socket's peer check stands in for a password; pg_hba.conf.
 Environment=DATABASE_URL=postgres://authenticator@%%2Frun%%2Fpostgresql/postgres
-Environment=FERRUMBASE_LISTEN=127.0.0.1:8000
-Environment=FERRUMBASE_STORAGE_DIR=/var/lib/ferrumbase
+Environment=UMBER_LISTEN=127.0.0.1:8000
+Environment=UMBER_STORAGE_DIR=/var/lib/umber
 # Only the tunnel in this VM reaches the port, and it sets the header.
-Environment=FERRUMBASE_TRUST_FORWARDED_FOR=true
+Environment=UMBER_TRUST_FORWARDED_FOR=true
 # Without it glibc keeps what a burst of images took.
 Environment=MALLOC_TRIM_THRESHOLD_=131072
-EnvironmentFile=/etc/ferrumbase/env
-ExecStart=/opt/ferrumbase/current/server serve
-StateDirectory=ferrumbase
+EnvironmentFile=/etc/umber/env
+ExecStart=/opt/umber/current/server serve
+StateDirectory=umber
 StateDirectoryMode=0700
 Restart=always
 RestartSec=1
-# Requests under way get FERRUMBASE_SHUTDOWN_GRACE, 30 seconds unless set.
+# Requests under way get UMBER_SHUTDOWN_GRACE, 30 seconds unless set.
 TimeoutStopSec=45
 LimitNOFILE=65536
 
