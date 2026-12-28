@@ -32,6 +32,14 @@ check() { echo "== $1"; }
 fail() { echo "FAILED: $1" >&2; exit 1; }
 refused() { if "$@" >"$WORK/output" 2>&1; then cat "$WORK/output"; fail "not refused: $*"; fi; }
 
+check "a host that lacks something is told"
+mkdir "$WORK/bin"
+printf '#!/bin/sh\necho "dd (uutils coreutils)"\n' > "$WORK/bin/dd"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/tailscale"
+chmod +x "$WORK"/bin/*
+refused env PATH="$WORK/bin:$PATH" host/create-vm.sh "$VM" http://localhost:3000
+[ "$(grep -cE '^- (GNU dd|Tailscale)' "$WORK/output")" = 2 ] || { cat "$WORK/output"; fail "not told what is missing"; }
+
 check "a VM from nothing"
 host/create-vm.sh "$VM" http://localhost:3000
 

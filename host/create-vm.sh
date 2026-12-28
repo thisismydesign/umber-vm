@@ -1,13 +1,38 @@
 #!/usr/bin/env bash
 # Create an Umber VM on this host. Usage: host/create-vm.sh <name> <frontend-url> [cpu] [memory] [disk]
+# UMBER_PUBLIC_URL=https://... makes one for a tunnel other than Tailscale's.
 set -euo pipefail
 NAME=${1:?vm name, e.g. umber-notes}
 SITE_URL=${2:?frontend url, e.g. https://notes.example.com}
 CPU=${3:-2}; MEM=${4:-512MiB}; DISK=${5:-10GiB}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 
+need() { "${@:2}" >/dev/null 2>&1 || LACKS+=("$1"); }
+gnu_dd() { ! dd --version | grep uutils; }
+# Older ones have no ACLs on a bridged network card.
+new_incus() {
+  if command -v incus; then
+    sudo incus info </dev/null | grep network_bridge_acl_devices
+  else
+    sudo apt-get -qq update
+    dpkg --compare-versions "$(apt-cache policy incus | awk '/Candidate/ {print $2}')" ge 6.0.4
+  fi
+}
+LACKS=()
+need "an x86-64 machine" [ "$(uname -m)" = x86_64 ]
+need "KVM (/dev/kvm): turn on virtualization in the BIOS, or nested virtualization at the cloud provider" [ -e /dev/kvm ]
+need "Incus 6.0.4 or newer: Debian 13, Ubuntu 25.10 and anything later have it" new_incus
+need "ufw: sudo apt-get install ufw" [ -x /usr/sbin/ufw ]
+need "jq: sudo apt-get install jq" command -v jq
+need "GNU dd, or snapshots fail: sudo apt-get install gnu-coreutils && sudo ln -s /usr/bin/gnudd /usr/local/bin/dd" gnu_dd
+[ -n "${UMBER_PUBLIC_URL:-}" ] || need "Tailscale, logged in: https://tailscale.com/download, then sudo tailscale up; or set UMBER_PUBLIC_URL to do without" tailscale status
+if [ ${#LACKS[@]} -gt 0 ]; then
+  echo "this machine needs:" >&2
+  printf -- '- %s\n' "${LACKS[@]}" >&2
+  exit 1
+fi
+
 if ! command -v incus >/dev/null; then
-  sudo apt-get -qq update
   sudo apt-get install -y -qq incus
   sudo incus admin init --auto
   sudo usermod -aG incus-admin "$USER"
@@ -31,7 +56,7 @@ RULES
 fi
 
 INCUS="sudo incus"
-PUBLIC_URL="https://$NAME.$(tailscale status --json | jq -r .MagicDNSSuffix)"
+PUBLIC_URL=${UMBER_PUBLIC_URL:-https://$NAME.$(tailscale status --json | jq -r .MagicDNSSuffix)}
 await_agent() { until $INCUS exec "$NAME" -- true 2>/dev/null; do sleep 1; done; }
 
 # On the VM's own network card, so it holds before ufw, Docker's rules and Tailscale's, and for VMs on the same bridge.
@@ -72,7 +97,12 @@ $INCUS restart "$NAME"   # setup.sh changed the kernel's command line
 await_agent
 # Tagged from the start: until it is, a VM counts as its owner's own device and reaches what they do.
 # Not Tailscale SSH: it takes over port 22 and the tailnet's SSH policy, not authorized_keys, would decide who gets in.
-$INCUS exec "$NAME" -- tailscale up --hostname "$NAME" --advertise-tags tag:vm --timeout 10s 2>&1 | grep -E "https://|Success" || true
-echo "approve the login URL above, then run:"
-echo "  host/deploy.sh $NAME <release>"
-echo "  sudo incus exec $NAME -- /opt/umber-vm/expose.sh"
+if [ -z "${UMBER_PUBLIC_URL:-}" ]; then
+  $INCUS exec "$NAME" -- tailscale up --hostname "$NAME" --advertise-tags tag:vm --timeout 10s 2>&1 | grep -E "https://|Success" || true
+  echo "approve the login URL above, then run:"
+  echo "  host/deploy.sh $NAME <release>"
+  echo "  sudo incus exec $NAME -- /opt/umber-vm/expose.sh"
+else
+  echo "point the tunnel for $PUBLIC_URL to http://localhost:8000 in the VM, then run:"
+  echo "  host/deploy.sh $NAME <release>"
+fi

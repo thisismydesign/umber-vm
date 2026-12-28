@@ -32,7 +32,7 @@ install -d -m 700 /root/.ssh
 echo "restrict,command=\"/opt/umber-vm/deploy.sh\" $(cat ci.pub)" > /root/.ssh/authorized_keys
 systemctl restart ssh
 
-command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh >/dev/null
+[[ $PUBLIC_URL != *.ts.net ]] || command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh >/dev/null
 
 install -d /etc/systemd/journald.conf.d
 printf '[Journal]\nSystemMaxUse=64M\n' > /etc/systemd/journald.conf.d/umber.conf
