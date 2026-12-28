@@ -3,12 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RELEASE=${1:-test/release}
-VM=ferrumbase-test
-NEIGHBOUR=ferrumbase-test-neighbour
+VM=umber-test
+NEIGHBOUR=umber-test-neighbour
 WORK=$(mktemp -d)
 finish() {
   STATUS=$?
-  [ $STATUS = 0 ] || in_vm journalctl _SYSTEMD_UNIT=ferrumbase.service + SYSLOG_IDENTIFIER=postgres + UNIT=ferrumbase.service -n 40 --no-pager || true
+  [ $STATUS = 0 ] || in_vm journalctl _SYSTEMD_UNIT=umber.service + SYSLOG_IDENTIFIER=postgres + UNIT=umber.service -n 40 --no-pager || true
   sudo incus delete -f "$VM" </dev/null || true
   sudo incus delete -f "$NEIGHBOUR" </dev/null 2>/dev/null || true
   rm -rf "$WORK" ~/.ssh/"$VM"-ci ~/.ssh/"$VM"-ci.pub
@@ -27,7 +27,7 @@ answers() {
   done
   fail "nothing answers"
 }
-current() { in_vm readlink /opt/ferrumbase/current; }
+current() { in_vm readlink /opt/umber/current; }
 check() { echo "== $1"; }
 fail() { echo "FAILED: $1" >&2; exit 1; }
 refused() { if "$@" >"$WORK/output" 2>&1; then cat "$WORK/output"; fail "not refused: $*"; fi; }
@@ -58,7 +58,9 @@ answers
 check "CI's key deploys and does nothing else"
 IP=$(addresses "$VM" | grep -F .)
 AS_CI=(ssh -i ~/.ssh/"$VM"-ci -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "root@$IP")
-tar -cf - -C "$RELEASE" . | "${AS_CI[@]}"
+cp -R "$RELEASE" "$WORK/private"
+chmod -R go= "$WORK/private"
+tar -cf - -C "$WORK/private" . | "${AS_CI[@]}"
 [ "$(current)" != "$SERVING" ] || fail "nothing new is served"
 refused "${AS_CI[@]}" touch /root/reached </dev/null
 in_vm test ! -e /root/reached || fail "the key ran a command"
@@ -84,7 +86,7 @@ done
 
 check "PostgreSQL is there for the service alone"
 [ -z "$(in_vm ss -Hltn 'sport = :5432')" ] || fail "PostgreSQL listens on the network"
-refused in_vm runuser -u ferrumbase -- psql -U postgres -d postgres -c "select 1"
+refused in_vm runuser -u umber -- psql -U postgres -d postgres -c "select 1"
 refused in_vm runuser -u nobody -- psql -U authenticator -d postgres -c "select 1"
 
 check "a snapshot brings back the data"
