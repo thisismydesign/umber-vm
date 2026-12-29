@@ -118,7 +118,63 @@ Deno makes the VM's protection around Umber slightly weaker, so leave it out if 
 | Update system packages   | `sudo incus exec <project> -- bash -c 'apt-get update && apt-get -y upgrade'` |
 | Update Deno              | `sudo incus exec <project> -- sh -c 'deno upgrade && systemctl restart umber'` |
 
-## Snapshots and backups
+## Daily database backups
+
+Optional. The VM can back up the `postgres` database to Cloudflare R2 at 03:00 Central European time, including daylight saving time. A missed run starts when the VM comes back up. The dump excludes cluster roles, stored files and VM settings.
+
+Create a private bucket for one VM and an [R2 token](https://developers.cloudflare.com/r2/api/tokens/) with **Object Read & Write** for that bucket alone. The VM can delete backups. Keep a separate copy if you need protection against a compromised VM.
+
+Outside the VM, generate an [age](https://github.com/FiloSottile/age) key. Keep the private key somewhere safe outside the repo and the VM. Losing it makes the backups unreadable. Debian 13's age needs an X25519 recipient. Omit `-pq=false` with age before 1.4.
+
+```sh
+age-keygen -pq=false -o ~/project.agekey
+age-keygen -y ~/project.agekey
+```
+
+On the host, put only this [rclone remote](https://developers.cloudflare.com/r2/examples/rclone/) in `~/project.rclone` with mode `600`. Use the bucket's S3 endpoint.
+
+```ini
+[backup]
+type = s3
+provider = Cloudflare
+access_key_id = <access-key-id>
+secret_access_key = <secret-access-key>
+endpoint = https://<account-id>.r2.cloudflarestorage.com
+no_check_bucket = true
+```
+
+For a VM created before this feature, copy the scripts and units first.
+
+```sh
+sudo incus file push -q vm/backup.sh vm/enable-backup.sh vm/umber-backup.service vm/umber-backup.timer <project>/opt/umber-vm/
+```
+
+Use the public key printed above. `5` keeps the five newest backups. `30d` keeps the last 30 days. Run the same command again to change the policy.
+
+```sh
+sudo incus exec <project> -- /opt/umber-vm/enable-backup.sh <bucket> <age1...> 5 < ~/project.rclone
+sudo incus exec <project> -- systemctl start umber-backup
+sudo incus exec <project> -- journalctl -u umber-backup
+```
+
+Enabling backups installs about 65 MiB of packages. No backup process stays running. The test job peaked at 14 MiB of memory with a small database and a local destination. Allow disk space for one compressed, encrypted dump.
+
+The job reads the upload back and checks it byte for byte before pruning. Reserve `postgres/` for this job. Only timestamped `.dump.age` files are backups. To stop the schedule, run `sudo incus exec <project> -- systemctl disable --now umber-backup.timer`.
+
+### Test a restore
+
+Use a separate VM with matching PostgreSQL roles and extensions. From a trusted machine with Incus access, choose a backup and restore it into an empty database.
+
+```sh
+set -o pipefail
+rclone --config ~/project.rclone lsf backup:<bucket>/postgres/
+sudo incus exec <recovery> -- runuser -u postgres -- createdb -T template0 recovered
+rclone --config ~/project.rclone cat backup:<bucket>/postgres/<name>.dump.age |
+  age -d -i ~/project.agekey |
+  sudo incus exec <recovery> -- runuser -u postgres -- pg_restore -e -d recovered
+```
+
+## Whole-VM snapshots and backups
 
 Both contain the whole VM: database, files and keys.
 

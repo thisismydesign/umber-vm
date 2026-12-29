@@ -190,4 +190,8 @@ until in_vm true 2>/dev/null; do sleep 1; done
 answers
 [ "$(sql 'select value from public.snapshot')" = before ] || fail "the data is not from before"
 
+check "daily encrypted backups, retention and recovery"
+sudo incus file push -q test/backup.sh "$VM/root/test-backup.sh"
+in_vm bash /root/test-backup.sh || { in_vm journalctl -u umber-backup -n 20 --no-pager; fail "backup"; }
+
 echo "all as promised"
