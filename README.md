@@ -1,17 +1,39 @@
 # umber-vm
 
-Run [Umber](https://github.com/thisismydesign/umber), a small Supabase-compatible backend, on your own Linux machine. Each project gets its own virtual machine.
+Run [Umber](https://github.com/thisismydesign/umber), a small Supabase-compatible backend, on your own Linux machine. Each project gets its own virtual machine with Umber and PostgreSQL.
 
-- **Isolated:** projects can't reach each other or the host.
-- **Small:** an idle VM takes about half a gigabyte of memory and 1 GB of disk.
-- **Simple:** one command creates a VM, another deploys to it. Inside are Umber and PostgreSQL.
-- **No open ports:** the API is published through Tailscale or Cloudflare.
+- **Isolated.** Each VM can reach the internet. It can't connect to the host or other VMs.
+- **Simple.** One command creates a VM. Another deploys your app.
+- **Small.** An idle VM uses about half a gigabyte of memory and 1 GB of disk.
+- **No open ports on the host.** You publish the API through Tailscale or Cloudflare.
 
-## 1. Set up Tailscale or Cloudflare
+## 1. Create a VM
 
-Either one can publish your API. You only do this once.
+Run these commands on the Linux machine that will host your projects. The examples use a project called `notes` with a frontend at `https://notes.example.com`.
 
-**Tailscale:** install it on the machine and log in. Then add this to your [access policy](https://login.tailscale.com/admin/acls), in place of the default rule that lets every device reach every other. It keeps the VMs away from your other devices, lets you and your CI reach the VMs, and lets them publish an API.
+```sh
+git clone https://github.com/thisismydesign/umber-vm
+cd umber-vm
+```
+
+Choose one of the two options below. If your app has TypeScript Edge Functions, add `--deno` before `notes` in either command. The script checks the machine first and tells you if anything is missing.
+
+### Cloudflare
+
+Add your domain to Cloudflare and choose an address for the API. You can use Cloudflare without Tailscale.
+
+```sh
+UMBER_PUBLIC_URL=https://api.example.com host/create-vm.sh notes https://notes.example.com
+```
+
+### Tailscale
+
+You can use Tailscale without a domain. Install Tailscale on the host and log in.
+
+Before creating your first VM, replace the default rule in your [access policy](https://login.tailscale.com/admin/acls) that lets every device reach every other device. The policy below lets you and your CI reach the VMs while keeping the VMs isolated.
+
+<details>
+<summary>Show the policy for a new Tailscale network</summary>
 
 ```json
 {
@@ -24,205 +46,130 @@ Either one can publish your API. You only do this once.
 }
 ```
 
-**Cloudflare:** add your domain to Cloudflare.
-
-## 2. Create a VM
+</details>
 
 ```sh
-git clone https://github.com/thisismydesign/umber-vm && cd umber-vm
-host/create-vm.sh <project> https://<your-frontend>
+host/create-vm.sh notes https://notes.example.com
 ```
 
-If your app has Edge Functions in TypeScript, add `--deno` before the project's name. This installs [Deno](https://deno.com) in the VM, which runs them.
+Open the link the script prints to approve the VM.
 
-This first checks your machine. If anything is missing, it lists what to install and stops. At the end, it prints a Tailscale link. Open it to approve the VM.
+## 2. Deploy
 
-For Cloudflare, also pass the address your API will have:
+Download Umber into a new `release` folder.
 
 ```sh
-UMBER_PUBLIC_URL=https://<your-api> host/create-vm.sh <project> https://<your-frontend>
+mkdir release
+curl -fsSL https://github.com/thisismydesign/umber/releases/latest/download/umber-x86_64-linux.tar.gz | tar xz -C release
 ```
 
-## 3. Deploy
+Add the parts your app uses. These examples assume your app is in `../notes`.
 
-Download Umber into a `release` folder, add your database migrations if you have any, and deploy the folder:
+| If your app has | Add to the release |
+| --- | --- |
+| Database migrations | `cp -r ../notes/supabase/migrations release/` |
+| [TypeScript Edge Functions](#typescript-edge-functions) | `cp -r ../notes/supabase/functions ../notes/supabase/config.toml release/` |
+| [Rust Edge Functions](https://github.com/thisismydesign/umber/blob/main/docs/functions-in-rust.md) | Copy your compiled server to `release/server`. |
+
+Deploy the folder to the VM.
 
 ```sh
-mkdir -p release
-curl -L https://github.com/thisismydesign/umber/releases/latest/download/umber-x86_64-linux.tar.gz | tar xz -C release
-cp -r <your-app>/supabase/migrations release/
-host/deploy.sh <project> release
+host/deploy.sh notes release
 ```
 
-If your app has Edge Functions, add them too. An app can have both kinds:
+To update Umber or your app, deploy a fresh release the same way. If the new version fails to start, the previous version takes over. Database migrations that already ran stay in effect.
 
-- **In TypeScript:** `cp -r <your-app>/supabase/functions <your-app>/supabase/config.toml release/`. The VM needs [Deno](#functions-in-typescript).
-- **In [Rust](https://github.com/thisismydesign/umber/blob/main/docs/functions-in-rust.md):** add the server you built as `release/server`.
+## 3. Publish the API
 
-Deploy the same way to update Umber or your app. If a deploy fails, the previous version keeps running, but migrations that already ran are not undone.
+### Cloudflare Tunnel
 
-To deploy from CI, send the folder to the VM over SSH. `create-vm.sh` generates a key for this and saves it as `~/.ssh/<project>-ci`. Add it to your CI as a secret. The CI job also needs a connection to the VM, for example by joining your Tailscale network with the tag `tag:ci`.
+[Create a tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/) in Cloudflare and choose Debian. Open a shell in the VM.
 
 ```sh
-tar -cf - -C release . | ssh -i <key-file> -o StrictHostKeyChecking=accept-new root@<vm-address>
+sudo incus exec notes -- bash
 ```
 
-## 4. Publish the API
+Run the installation commands Cloudflare gives you, then type `exit` to return to the host. In Cloudflare, publish `api.example.com` on the tunnel with `http://localhost:8000` as the service.
 
-**Tailscale:** run this. It prints the API's address.
+### Tailscale Funnel
+
+Run this on the host. It prints the API address.
 
 ```sh
-sudo incus exec <project> -- /opt/umber-vm/expose.sh
+sudo incus exec notes -- /opt/umber-vm/expose.sh
 ```
 
-**Cloudflare:** [create a tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/) in the dashboard and choose Debian. Run the commands it shows inside the VM, which you enter with `sudo incus exec <project> -- bash`. Then publish an application on the tunnel, with your API's address as the hostname and `http://localhost:8000` as the service.
+## 4. Connect your frontend
 
-## 5. Connect your frontend
-
-Use the API's address as the Supabase URL, and this as the key:
+Give your Supabase client the API address and the publishable key printed by this command.
 
 ```sh
-sudo incus exec <project> -- grep UMBER_PUBLISHABLE_KEYS /etc/umber/env
+sudo incus exec notes -- grep UMBER_PUBLISHABLE_KEYS /etc/umber/env
 ```
 
-## Settings
+## Backups
 
-Umber's settings are in `/etc/umber/env` in the VM. Its docs [list them all](https://github.com/thisismydesign/umber/blob/main/docs/deploy.md#variables). Restart Umber after a change:
+You can [set up automatic backups to Cloudflare R2](docs/backups.md#back-up-the-database). The VM saves an encrypted copy of the database each night. You choose how many copies to keep or how long to keep them.
 
-```sh
-sudo incus exec <project> -- systemctl restart umber
-```
-
-## Functions in TypeScript
-
-These need Deno in the VM. If you created the VM without `--deno`, you can still add it, then deploy again. Also give the VM [more memory](#vm-size).
-
-```sh
-sudo incus exec <project> -- /opt/umber-vm/deno.sh
-```
-
-Put your functions' secrets in `/etc/umber/functions.env` in the VM, one `NAME=value` per line, and restart Umber. They replace values of the same name in `config.toml`. `.env` files in the release are ignored.
-
-Functions can use the database through `supabase-js`. They can't connect to it directly with `SUPABASE_DB_URL`, because PostgreSQL in the VM has no network port.
-
-Deno makes the VM's protection around Umber slightly weaker, so leave it out if you don't need it.
+To include uploaded files, settings and keys, [export the whole VM](docs/backups.md#export-the-vm). Before a change you might want to undo, [take a snapshot](docs/backups.md#take-a-snapshot) on the same machine.
 
 ## Useful commands
 
-| To                       | Run                                                                           |
-| ------------------------ | ----------------------------------------------------------------------------- |
-| Open a shell             | `sudo incus exec <project> -- bash`                                           |
-| Query the database       | `sudo incus exec <project> -- runuser -u postgres psql`                       |
-| Follow Umber's logs      | `sudo incus exec <project> -- journalctl -fu umber`                           |
-| Follow PostgreSQL's logs | `sudo incus exec <project> -- journalctl -ft postgres`                        |
-| Update system packages   | `sudo incus exec <project> -- bash -c 'apt-get update && apt-get -y upgrade'` |
-| Update Deno              | `sudo incus exec <project> -- sh -c 'deno upgrade && systemctl restart umber'` |
+Run these on the host.
 
-## Daily database backups
+| To | Run |
+| --- | --- |
+| Open a shell in the VM | `sudo incus exec notes -- bash` |
+| Query the database | `sudo incus exec notes -- runuser -u postgres -- psql` |
+| Follow Umber's logs | `sudo incus exec notes -- journalctl -fu umber` |
+| Follow PostgreSQL's logs | `sudo incus exec notes -- journalctl -ft postgres` |
+| Update system packages | `sudo incus exec notes -- bash -c 'apt-get update && apt-get -y upgrade'` |
+| Update Deno | `sudo incus exec notes -- sh -c 'deno upgrade && systemctl restart umber'` |
 
-Optional. The VM can back up the `postgres` database to Cloudflare R2 at 03:00 Central European time, including daylight saving time. A missed run starts when the VM comes back up. The dump excludes cluster roles, stored files and VM settings.
+## Settings
 
-Create a private bucket for one VM and an [R2 token](https://developers.cloudflare.com/r2/api/tokens/) with **Object Read & Write** for that bucket alone. The VM can delete backups. Keep a separate copy if you need protection against a compromised VM.
-
-Outside the VM, generate an [age](https://github.com/FiloSottile/age) key. Keep the private key somewhere safe outside the repo and the VM. Losing it makes the backups unreadable. Debian 13's age needs an X25519 recipient. Omit `-pq=false` with age before 1.4.
+Edit [Umber's settings](https://github.com/thisismydesign/umber/blob/main/docs/deploy.md#variables) in `/etc/umber/env` inside the VM. Then restart Umber from the host.
 
 ```sh
-age-keygen -pq=false -o ~/project.agekey
-age-keygen -y ~/project.agekey
+sudo incus exec notes -- systemctl restart umber
 ```
 
-On the host, put only this [rclone remote](https://developers.cloudflare.com/r2/examples/rclone/) in `~/project.rclone` with mode `600`. Use the bucket's S3 endpoint.
+## TypeScript Edge Functions
 
-```ini
-[backup]
-type = s3
-provider = Cloudflare
-access_key_id = <access-key-id>
-secret_access_key = <secret-access-key>
-endpoint = https://<account-id>.r2.cloudflarestorage.com
-no_check_bucket = true
-```
-
-For a VM created before this feature, copy the scripts and units first.
+The `--deno` option installs [Deno](https://deno.com) and relaxes some of Umber's process restrictions so Deno can run. If you created the VM without it, [give the VM at least 1 GiB of memory](#vm-size), install Deno and deploy again.
 
 ```sh
-sudo incus file push -q vm/backup.sh vm/enable-backup.sh vm/umber-backup.service vm/umber-backup.timer <project>/opt/umber-vm/
+sudo incus exec notes -- /opt/umber-vm/deno.sh
 ```
 
-Use the public key printed above. `5` keeps the five newest backups. `30d` keeps the last 30 days. Run the same command again to change the policy.
+Put secrets in `/etc/umber/functions.env` inside the VM, one `NAME=value` per line, and restart Umber. These values override those in `config.toml`. Umber ignores `.env` files in the release.
+
+Use `supabase-js` to access the database from a function. Direct connections via `SUPABASE_DB_URL` won't work because PostgreSQL only accepts local socket connections.
+
+## Deploy from CI
+
+When you create the VM, the script saves a deploy key on the host at `~/.ssh/notes-ci`. Store the private key as a CI secret. The key only permits deployments.
+
+Your CI runner needs SSH access to the VM. For example, it can join your Tailscale network with the tag `tag:ci`. Send the [release folder](#2-deploy) over SSH using the key file and address available to the runner.
 
 ```sh
-sudo incus exec <project> -- /opt/umber-vm/enable-backup.sh <bucket> <age1...> 5 < ~/project.rclone
-sudo incus exec <project> -- systemctl start umber-backup
-sudo incus exec <project> -- journalctl -u umber-backup
-```
-
-Enabling backups installs about 65 MiB of packages. No backup process stays running. The test job peaked at 14 MiB of memory with a small database and a local destination. Allow disk space for one compressed, encrypted dump.
-
-The job reads the upload back and checks it byte for byte before pruning. Reserve `postgres/` for this job. Only timestamped `.dump.age` files are backups. To stop the schedule, run `sudo incus exec <project> -- systemctl disable --now umber-backup.timer`.
-
-### Test a restore
-
-Use a separate VM with matching PostgreSQL roles and extensions. From a trusted machine with Incus access, choose a backup and restore it into an empty database.
-
-```sh
-set -o pipefail
-rclone --config ~/project.rclone lsf backup:<bucket>/postgres/
-sudo incus exec <recovery> -- runuser -u postgres -- createdb -T template0 recovered
-rclone --config ~/project.rclone cat backup:<bucket>/postgres/<name>.dump.age |
-  age -d -i ~/project.agekey |
-  sudo incus exec <recovery> -- runuser -u postgres -- pg_restore -e -d recovered
-```
-
-## Whole-VM snapshots and backups
-
-Both contain the whole VM: database, files and keys.
-
-A snapshot is for undoing a change. It is stored on the same disk as the VM, and the VM pauses while it is taken:
-
-```sh
-sudo incus snapshot create <project> before-change
-sudo incus snapshot restore <project> before-change
-sudo incus snapshot delete <project> before-change
-```
-
-A backup is a file you can copy to another machine. It is made from a temporary copy, so the VM only pauses for the snapshot:
-
-```sh
-sudo incus snapshot create <project> export
-sudo incus copy <project>/export <project>-export
-sudo incus snapshot delete <project> export
-sudo sh -c 'umask 077; incus export <project>-export /var/backups/<project>.tar.gz --instance-only'
-sudo incus delete <project>-export
-```
-
-To restore a backup, delete the VM if it still exists, then:
-
-```sh
-sudo incus import /var/backups/<project>.tar.gz <project>
+tar -cf - -C release . | ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new "root@$VM_ADDRESS"
 ```
 
 ## VM size
 
-The default is 2 CPU cores, 512 MiB of memory and 10 GiB of disk. 512 MiB is also the minimum. Give it 1 GiB or more if your app resizes images. With `--deno`, the default is 1 GiB: a function in use takes 50 to 70 MiB, and may take over 256 MiB. To pick a size when you create the VM:
+The default is 2 CPU cores, 512 MiB of memory and 10 GiB of disk. The minimum memory is 512 MiB, or 1 GiB with `--deno`. Allow at least 1 GiB if your app resizes images.
+
+You can choose the CPU, memory and disk size when you create the VM.
 
 ```sh
-host/create-vm.sh <project> https://<your-frontend> 4 1GiB 20GiB
+host/create-vm.sh notes https://notes.example.com 4 1GiB 20GiB
 ```
 
-To change it later:
+You can also resize an existing VM. The disk can grow but can't shrink. It only uses as much space on the host as the VM writes.
 
 ```sh
-sudo incus config set <project> limits.cpu=4 limits.memory=1GiB
-sudo incus config device set <project> root size=20GiB
-sudo incus restart <project>
+sudo incus config set notes limits.cpu=4 limits.memory=1GiB
+sudo incus config device set notes root size=20GiB
+sudo incus restart notes
 ```
-
-The disk can grow but not shrink. It only takes up the space the VM actually uses.
-
-## How the isolation works
-
-A VM can reach the internet, but not the host, its local network or other VMs. The host can reach the VM. PostgreSQL only accepts connections from inside the VM.
-
-- **With Tailscale,** the VM is also a device on your Tailscale network. The access policy above keeps it from connecting to your other devices.
-- **With Cloudflare,** the tunnel only passes on requests to the API.
